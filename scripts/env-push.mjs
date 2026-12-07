@@ -97,17 +97,42 @@ function isReservedVercelKey(key) {
   );
 }
 
+function isPublicClientKey(key) {
+  return key.startsWith('NEXT_PUBLIC_') || key.startsWith('VITE_');
+}
+
 function redactSecrets(text, secretValues) {
   let safe = String(text || '');
-  for (const secret of secretValues) {
-    if (secret && secret.length >= 4) {
-      safe = safe.split(secret).join('[REDACTED]');
-    }
+  // Redact exact secret values from .env.local (longest first to avoid partial leaks).
+  const sortedSecrets = [...secretValues]
+    .filter((v) => typeof v === 'string' && v.length >= 4)
+    .sort((a, b) => b.length - a.length);
+
+  for (const secret of sortedSecrets) {
+    safe = safe.split(secret).join('[REDACTED]');
   }
+
+  // Also mask common bearer/JWT/API key patterns in unexpected CLI error messages.
+  safe = safe
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]')
+    .replace(/\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{16,}|re_[0-9A-Za-z_-]{16,})\b/g, '[REDACTED_KEY]');
+
   return safe.trim();
 }
 
-function ensureVercelLinked() {
+function ensureVercelAuthAndLink(secretValues) {
+  const whoami = runCommand('npx', ['--yes', 'vercel', 'whoami'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (whoami.error || whoami.status !== 0 || !(whoami.stdout || '').trim()) {
+    console.error(
+      '❌ Vercel CLI에 로그인되어 있지 않습니다. 먼저 `npx.cmd vercel login`으로 로그인한 뒤 다시 실행해 주세요.',
+    );
+    process.exit(whoami.status ?? 1);
+  }
+  console.log(`✅ Vercel 로그인 확인됨 (${whoami.stdout.trim().split(/\r?\n/).pop()})`);
+
   const vercelProjectJson = path.join(rootDir, '.vercel', 'project.json');
   if (fs.existsSync(vercelProjectJson)) {
     return;
@@ -123,8 +148,9 @@ function ensureVercelLinked() {
   );
 
   if (linkResult.error || linkResult.status !== 0) {
+    const errMsg = redactSecrets(linkResult.error?.message || '', secretValues);
     console.error(
-      '❌ Vercel 프로젝트 연결에 실패했습니다. 먼저 `npx.cmd vercel login`으로 로그인한 뒤 다시 실행해 주세요.',
+      `❌ Vercel 프로젝트 연결에 실패했습니다.${errMsg ? ` (${errMsg})` : ''} \`npx.cmd vercel link\` 후 다시 실행해 주세요.`,
     );
     process.exit(linkResult.status ?? 1);
   }
@@ -206,8 +232,8 @@ async function main() {
 
   const secretValues = entries.map(([, v]) => v).filter(Boolean);
 
-  ensureVercelLinked();
-  console.log('🔍 기존 Vercel 환경변수 구성 확인 중 (값은 출력하지 않습니다)...');
+  ensureVercelAuthAndLink(secretValues);
+  console.log('🔍 기존 Vercel 환경변수 구성 확인 중 (비밀 값은 출력하지 않습니다)...');
   const existingByKey = fetchExistingVercelEnvs(secretValues);
 
   const added = [];
@@ -245,7 +271,7 @@ async function main() {
     if (sharedEntry) {
       skippedShared.push({ key, targets: sharedEntry.target });
       console.log(
-        `🛡️  건너뜀 (공유 키 보호: ${sharedEntry.target.join(', ')}): ${key}`,
+        `🛡️  건너뜀 (운영 공유 키 보호: ${sharedEntry.target.join(', ')}): ${key}`,
       );
       continue;
     }
@@ -256,6 +282,12 @@ async function main() {
     const hasSeparateOtherEnv = existingForKey.some((e) =>
       e.target.some((t) => t !== 'development'),
     );
+
+    // NEXT_PUBLIC_* / VITE_* public client keys must use `--type config`.
+    // Server keys in Development also use `--type config` so `vercel env pull` can decrypt them across PCs.
+    const isPublic = isPublicClientKey(key);
+    const typeArgs = isPublic ? ['--type', 'config'] : ['--type', 'config'];
+    const typeLabel = isPublic ? 'config' : 'development';
 
     if (devOnlyEntry) {
       const updateResult = runCommand(
@@ -268,8 +300,7 @@ async function main() {
           key,
           '--environment',
           'development',
-          '--type',
-          'config',
+          ...typeArgs,
           '--yes',
         ],
         { input: value, stdio: ['pipe', 'pipe', 'pipe'] },
@@ -284,7 +315,7 @@ async function main() {
         console.error(`❌ 업데이트 실패: ${key} (${reason})`);
       } else {
         updated.push(key);
-        console.log(`🔄 업데이트 완료 (development 전용): ${key}`);
+        console.log(`🔄 업데이트 완료 (development / ${typeLabel}): ${key}`);
       }
     } else {
       const addResult = runCommand(
@@ -297,7 +328,7 @@ async function main() {
           key,
           '--environment',
           'development',
-          '--no-sensitive',
+          ...typeArgs,
           '--yes',
         ],
         { input: value, stdio: ['pipe', 'pipe', 'pipe'] },
@@ -313,7 +344,7 @@ async function main() {
       } else {
         added.push(key);
         const note = hasSeparateOtherEnv ? ' — 기존 Production/Preview 유지' : '';
-        console.log(`✅ 추가 완료 (development 전용${note}): ${key}`);
+        console.log(`✅ 추가 완료 (development / ${typeLabel}${note}): ${key}`);
       }
     }
   }
@@ -346,6 +377,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`❌ 예기치 않은 오류: ${err?.message || err}`);
+  console.error(`❌ 예기치 않은 오류: ${err?.message || '알 수 없는 오류'}`);
   process.exit(1);
 });

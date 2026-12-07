@@ -29,12 +29,17 @@ function runCommand(cmd, args, options = {}) {
   return spawnSync(cmd, args, baseOptions);
 }
 
-function captureGit(args) {
-  const result = runCommand('git', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  if (result.status !== 0) {
-    return null;
-  }
-  return (result.stdout || '').trim();
+function captureCommand(cmd, args, options = {}) {
+  const result = runCommand(cmd, args, {
+    ...options,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return {
+    status: result.status,
+    error: result.error,
+    stdout: (result.stdout || '').trim(),
+    stderr: (result.stderr || '').trim(),
+  };
 }
 
 function ensureSuccess(result, label) {
@@ -51,41 +56,55 @@ function ensureSuccess(result, label) {
 function main() {
   console.log('🔄 프로젝트 동기화를 시작합니다...');
 
-  const beforeHead = captureGit(['rev-parse', 'HEAD']);
+  // 1. git pull --ff-only (로컬 변경사항이 있으면 건너뛰고 안내)
+  console.log('\n1/3 📥 Git 상태 확인 및 git pull --ff-only...');
+  const statusCheck = captureCommand('git', ['status', '--porcelain']);
+  if (statusCheck.error || statusCheck.status !== 0) {
+    console.error('❌ git status 확인에 실패했습니다.');
+    process.exit(statusCheck.status ?? 1);
+  }
 
-  console.log('\n1/3 📥 git pull --ff-only 실행 중...');
-  ensureSuccess(runCommand('git', ['pull', '--ff-only']), 'git pull --ff-only');
+  let pulled = false;
+  let changedFiles = [];
 
-  const afterHead = captureGit(['rev-parse', 'HEAD']);
-  const changedFiles =
-    beforeHead && afterHead && beforeHead !== afterHead
-      ? (captureGit(['diff', '--name-only', beforeHead, afterHead]) || '')
-          .split(/\r?\n/)
-          .filter(Boolean)
-      : [];
+  if (statusCheck.stdout.length > 0) {
+    console.log('⚠️  커밋되지 않은 로컬 변경사항이 있어 `git pull --ff-only`를 건너뜁니다.');
+    console.log('👉 최신 코드를 받으려면 로컬 변경사항을 먼저 커밋하거나 `git stash` 후 다시 실행해 주세요.');
+  } else {
+    const beforeHead = captureCommand('git', ['rev-parse', 'HEAD']).stdout;
+    ensureSuccess(runCommand('git', ['pull', '--ff-only']), 'git pull --ff-only');
+    const afterHead = captureCommand('git', ['rev-parse', 'HEAD']).stdout;
+    pulled = true;
 
+    if (beforeHead && afterHead && beforeHead !== afterHead) {
+      const diffOut = captureCommand('git', ['diff', '--name-only', beforeHead, afterHead]).stdout;
+      changedFiles = diffOut ? diffOut.split(/\r?\n/).filter(Boolean) : [];
+    }
+  }
+
+  // 2. package-lock.json 변경 또는 node_modules 미설치 시 npm install
   console.log('\n2/3 📦 의존성 변경 여부 확인 중...');
   const rootNeedsInstall =
     !fs.existsSync(path.join(rootDir, 'node_modules')) ||
-    changedFiles.includes('package.json') ||
-    changedFiles.includes('package-lock.json');
+    changedFiles.includes('package-lock.json') ||
+    changedFiles.includes('package.json');
 
   if (rootNeedsInstall) {
-    console.log('📦 루트 패키지 변경 감지 (또는 node_modules 없음) — npm install 실행 중...');
+    console.log('📦 package-lock.json 변경 또는 node_modules 미설치 감지 — npm install 실행 중...');
     ensureSuccess(runCommand('npm', ['install']), '루트 npm install');
   } else {
-    console.log('⏭️  루트 패키지 변경 없음 — npm install 건너뜀');
+    console.log('⏭️  package-lock.json 변경 없음 및 node_modules 존재 — npm install 건너뜀');
   }
 
   const nextjsDir = path.join(rootDir, 'nextjs-project');
   if (fs.existsSync(path.join(nextjsDir, 'package.json'))) {
     const nextNeedsInstall =
       !fs.existsSync(path.join(nextjsDir, 'node_modules')) ||
-      changedFiles.includes('nextjs-project/package.json') ||
-      changedFiles.includes('nextjs-project/package-lock.json');
+      changedFiles.includes('nextjs-project/package-lock.json') ||
+      changedFiles.includes('nextjs-project/package.json');
 
     if (nextNeedsInstall) {
-      console.log('📦 nextjs-project 패키지 변경 감지 — npm install 실행 중...');
+      console.log('📦 nextjs-project 의존성 변경 또는 node_modules 미설치 감지 — npm install 실행 중...');
       ensureSuccess(
         runCommand('npm', ['install'], { cwd: nextjsDir }),
         'nextjs-project npm install',
@@ -93,10 +112,22 @@ function main() {
     }
   }
 
-  console.log('\n3/3 🔐 Vercel Development 환경변수 가져오기 (.env.local)...');
+  // 3. Vercel 로그인/연결 확인 후 vercel env pull .env.local --yes
+  console.log('\n3/3 🔐 Vercel 로그인/연결 확인 및 Development 환경변수 가져오기 (.env.local)...');
+  const whoami = captureCommand('npx', ['--yes', 'vercel', 'whoami']);
+  if (whoami.error || whoami.status !== 0 || !whoami.stdout) {
+    console.error(
+      '❌ Vercel CLI에 로그인되어 있지 않습니다. 먼저 `npx.cmd vercel login`으로 로그인한 뒤 다시 실행해 주세요.',
+    );
+    process.exit(whoami.status ?? 1);
+  }
+  console.log(`✅ Vercel 로그인 확인됨 (${whoami.stdout.split(/\r?\n/).pop()})`);
+
   const vercelProjectJson = path.join(rootDir, '.vercel', 'project.json');
   if (!fs.existsSync(vercelProjectJson)) {
-    console.log(`🔗 Vercel 프로젝트가 아직 연결되지 않았습니다. (${DEFAULT_VERCEL_PROJECT}) 연결 시도 중...`);
+    console.log(
+      `🔗 Vercel 프로젝트가 아직 연결되지 않았습니다. (${DEFAULT_VERCEL_PROJECT}) 연결 시도 중...`,
+    );
     const linkResult = runCommand('npx', [
       '--yes',
       'vercel',
@@ -105,12 +136,14 @@ function main() {
       '--project',
       DEFAULT_VERCEL_PROJECT,
     ]);
-    if (linkResult.status !== 0) {
+    if (linkResult.error || linkResult.status !== 0) {
       console.error(
-        '❌ Vercel 프로젝트 연결에 실패했습니다. 먼저 `npx.cmd vercel login`으로 로그인한 뒤 다시 실행해 주세요.',
+        '❌ Vercel 프로젝트 연결에 실패했습니다. `npx.cmd vercel link`로 프로젝트를 연결한 뒤 다시 실행해 주세요.',
       );
       process.exit(linkResult.status ?? 1);
     }
+  } else {
+    console.log('✅ Vercel 프로젝트 연결 확인됨 (.vercel/project.json)');
   }
 
   ensureSuccess(
@@ -124,10 +157,14 @@ function main() {
       'development',
       '--yes',
     ]),
-    'vercel env pull .env.local',
+    'vercel env pull .env.local --yes',
   );
 
-  console.log('\n✅ 동기화가 모두 완료되었습니다!');
+  if (!pulled) {
+    console.log('\n⚠️  환경변수(.env.local)는 동기화되었지만, 로컬 변경사항 때문에 git pull은 건너뛰었습니다.');
+  } else {
+    console.log('\n✅ 코드 및 환경변수(.env.local) 동기화가 모두 완료되었습니다!');
+  }
 }
 
 main();
