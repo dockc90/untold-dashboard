@@ -156,7 +156,13 @@ export default function App() {
   // Sinsoo Studio features: Repurpose Track A, API Settings, Media Collector
   const [studioMode, setStudioMode] = useState<'trends_new' | 'repurpose'>('trends_new');
   const [isApiSettingsOpen, setIsApiSettingsOpen] = useState(false);
-  const [isNewsletterOpen, setIsNewsletterOpen] = useState(false);
+  const [isNewsletterOpen, setIsNewsletterOpen] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('open') === 'newsletter';
+    } catch {
+      return false;
+    }
+  });
   const [isSponsorKitOpen, setIsSponsorKitOpen] = useState(false);
   const [isManualOpen, setIsManualOpen] = useState(false);
   const [isPricingOpen, setIsPricingOpen] = useState(false);
@@ -416,6 +422,109 @@ export default function App() {
             }
           }).catch(() => {});
         }
+      }
+
+      // 4-B. Newsletter & external deep-link support (?open=newsletter or ?figure=<name>&action=shorts|carousel)
+      const openParam = params.get('open');
+      const figureParam = params.get('figure')?.trim();
+      const actionParam = params.get('action');
+
+      if (openParam === 'newsletter') {
+        setIsNewsletterOpen(true);
+        try {
+          const cleanUrl = new URL(window.location.href);
+          ['open', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content'].forEach((k) =>
+            cleanUrl.searchParams.delete(k)
+          );
+          window.history.replaceState(window.history.state, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        } catch {}
+      } else if (figureParam) {
+        const targetKey = normalizeFigureKey(figureParam);
+        const existingFig = INITIAL_TRENDING_FIGURES.find(
+          (f) => normalizeFigureKey(f.name) === targetKey || f.name.includes(figureParam)
+        );
+        const resolvedFig: TrendingFigure = existingFig || {
+          id: `fig-deeplink-${Date.now()}`,
+          name: figureParam,
+          title: `${figureParam} 오늘 오전 7시 브리핑 추천 소재`,
+          category: 'viral',
+          viralityScore: 97,
+          timeframe: '24h',
+          buzzSummary: `${figureParam} 관련 최신 화제 포인트를 바로 쇼츠·캐러셀로 제작할 수 있습니다.`,
+          controversyOrIssue: `${figureParam} 최근 이슈 및 핵심 반응`,
+          suggestedAngle: `${figureParam}의 결정적 장면을 첫 3초 훅으로 압축한 숏폼 구성`,
+          hookLine: `지금 가장 주목받는 ${figureParam}, 핵심 장면부터 짚어봅니다`,
+          tags: [figureParam, '오전7시브리핑', '쇼츠'],
+          primaryChannel: 'multi',
+          isHot: true,
+          isLive: true,
+        };
+        setFigures((prev) => [
+          resolvedFig,
+          ...prev.filter((p) => normalizeFigureKey(p.name) !== normalizeFigureKey(resolvedFig.name)),
+        ]);
+        setSelectedFigure(resolvedFig);
+        setViralTopic(resolvedFig.name);
+
+        if (actionParam === 'carousel') {
+          setCurrentTab('carousel');
+        } else {
+          const draftProj: ShortsProject = {
+            id: `proj-${Date.now()}`,
+            figureName: resolvedFig.name,
+            category: resolvedFig.category,
+            targetPersona: '4060_emotional',
+            targetDuration: 60,
+            videoTone: 'Cinematic',
+            hooks: [
+              {
+                type: 'question',
+                label: '첫 3초 훅 추천',
+                text: resolvedFig.hookLine || `지금 ${resolvedFig.name}이 주목받는 결정적 이유`,
+              },
+            ],
+            selectedHookIndex: 0,
+            titles: [`${resolvedFig.name} 오늘 화제 핵심 정리 #shorts`],
+            hashtags: resolvedFig.tags.map((t) => `#${t}`),
+            description: resolvedFig.buzzSummary,
+            pinnedComment: `${resolvedFig.name} 이야기에 대해 어떻게 생각하시나요?`,
+            fullScript: `${resolvedFig.hookLine || resolvedFig.title}\n\n${resolvedFig.buzzSummary}\n\n${resolvedFig.controversyOrIssue}`,
+            scenes: [
+              {
+                sceneNumber: 1,
+                timeRange: '00:00 - 00:05',
+                narration: resolvedFig.hookLine || resolvedFig.title,
+                visualGuide: `${resolvedFig.name} 대표 사진 클로즈업`,
+                imageSearchKeyword: `${resolvedFig.name} 고화질`,
+                visualEffect: '슬로우 줌인',
+                uploadedImageUrl: resolvedFig.imageUrl || getSceneFallbackImage(resolvedFig.name, resolvedFig.category, 0),
+                motionEffect: 'zoom_in',
+              },
+            ],
+            copyrightDefenseNote: '2차 저작물 공정 이용 가이드 준수',
+            charCount: 300,
+            estimatedSeconds: 45,
+            createdAt: new Date().toISOString(),
+            isSaved: false,
+            selectedVoiceId: 'voice-1',
+            voiceSpeedMultiplier: 1.1,
+            photoAspectRatio: '1:1',
+            backdropStyle: 'blur',
+          };
+          setCurrentProject(draftProj);
+          setRenderingProject(draftProj);
+          setCurrentTab('studio');
+          setStudioStep('editor');
+        }
+
+        // Clean deep-link params from address bar without breaking back-button history state
+        try {
+          const cleanUrl = new URL(window.location.href);
+          ['figure', 'action', 'open', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content'].forEach((k) =>
+            cleanUrl.searchParams.delete(k)
+          );
+          window.history.replaceState(window.history.state, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        } catch {}
       }
 
       // Auto-sync on window focus (when switching between PC and Phone tabs)
@@ -1003,6 +1112,7 @@ export default function App() {
         onResetToHome={handleResetToHome}
         onOpenManual={() => setIsManualOpen(true)}
         onOpenSponsorKit={() => setIsSponsorKitOpen(true)}
+        onOpenNewsletter={() => setIsNewsletterOpen(true)}
         onOpenMediaCollector={() => {
           setMediaCollectorQuery(selectedFigure?.name || '');
           setIsMediaCollectorOpen(true);
@@ -1011,69 +1121,94 @@ export default function App() {
 
       {/* Error notification banner */}
       {errorMessage && (
-        <div className="bg-rose-50 border-b border-rose-200 text-rose-800 px-4 py-2 text-xs flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
-            <span className="font-semibold">{errorMessage}</span>
+        <div
+          role="alert"
+          className="bg-rose-50 border-b border-rose-200 text-rose-800 px-4 py-2.5 text-xs flex items-center justify-between"
+        >
+          <div className="max-w-7xl mx-auto w-full flex items-center justify-between gap-3">
+            <div className="flex items-center space-x-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span className="font-semibold truncate">{errorMessage}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="오류 알림 닫기"
+              onClick={() => setErrorMessage(null)}
+              className="text-rose-500 hover:text-rose-800 p-1 rounded-md cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            onClick={() => setErrorMessage(null)}
-            className="text-rose-500 hover:text-rose-800"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
       )}
 
       {/* Success / Refresh notification banner */}
       {successToast && (
-        <div className="bg-emerald-600 text-white px-4 py-2.5 text-xs font-black flex items-center justify-between shadow-sm animate-in fade-in slide-in-from-top-2 duration-200">
-          <div className="flex items-center space-x-2">
-            <Sparkles className="w-4 h-4 text-amber-300 flex-shrink-0" />
-            <span>{successToast}</span>
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-[#23272A] text-white px-4 py-2.5 text-xs font-medium border-b border-[#111213]"
+        >
+          <div className="max-w-7xl mx-auto w-full flex items-center justify-between gap-3">
+            <div className="flex items-center space-x-2 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-[#A5B4FC] shrink-0" />
+              <span className="truncate">{successToast}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="알림 닫기"
+              onClick={() => setSuccessToast(null)}
+              className="text-neutral-400 hover:text-white p-1 rounded-md cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            onClick={() => setSuccessToast(null)}
-            className="text-emerald-100 hover:text-white cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
       )}
 
       {/* Main View Area (Mobile-First Safe Area & Spacing to Prevent Any Clipping) */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-3 sm:py-6 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-12 flex flex-col min-w-0 max-w-full">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-12 flex flex-col min-w-0 max-w-full">
         {currentTab === 'studio' && (
           <div className="flex-1 flex flex-col min-h-0 w-full">
             {studioStep === 'trends' && (
-              <div className="mb-3 sm:mb-4 flex items-center justify-between flex-wrap gap-2">
-                <div className="inline-flex items-center bg-[#F1F1EF] p-1 rounded-xl border border-[#E3E2DE] text-xs gap-1">
+              <div className="mb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <h1 className="text-lg sm:text-[22px] font-bold text-[#191919] tracking-[-0.02em] leading-snug">
+                    {studioMode === 'repurpose'
+                      ? '기존 영상 AI 재가공'
+                      : '오늘 바로 제작할 화제 인물'}
+                  </h1>
+                  <p className="text-xs text-[#787774]">
+                    {studioMode === 'repurpose'
+                      ? '업로드한 원본 클립에서 3초 훅과 9:16 쇼츠 대본을 재구성합니다.'
+                      : '인물을 선택하면 3초 훅 대본과 9:16 쇼츠·캐러셀 작업 화면으로 바로 이동합니다.'}
+                  </p>
+                </div>
+
+                <div className="inline-flex items-center bg-[#F1F1EF] p-1 rounded-xl border border-[#E3E2DE] text-xs gap-0.5 self-start sm:self-auto shrink-0">
                   <button
                     type="button"
                     onClick={() => setStudioMode('trends_new')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
                       studioMode === 'trends_new'
-                        ? 'bg-white text-[#191919] shadow-xs font-semibold'
-                        : 'text-[#787774] hover:text-[#37352F]'
+                        ? 'bg-white text-[#191919] shadow-2xs font-semibold'
+                        : 'text-[#5C5A54] hover:text-[#191919] font-medium'
                     }`}
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>화제 인물 신규 제작</span>
+                    <Sparkles className={`w-3.5 h-3.5 ${studioMode === 'trends_new' ? 'text-[#4338CA]' : 'text-[#787774]'}`} />
+                    <span>트렌드 신규 제작</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setStudioMode('repurpose')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
                       studioMode === 'repurpose'
-                        ? 'bg-white text-[#191919] shadow-xs font-semibold'
-                        : 'text-[#787774] hover:text-[#37352F]'
+                        ? 'bg-white text-[#191919] shadow-2xs font-semibold'
+                        : 'text-[#5C5A54] hover:text-[#191919] font-medium'
                     }`}
                   >
-                    <Flame className="w-3.5 h-3.5 text-amber-500" />
-                    <span>기존 영상 AI 재가공</span>
-                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-50 text-indigo-600 border border-indigo-200/80">
-                      Track A
-                    </span>
+                    <Flame className={`w-3.5 h-3.5 ${studioMode === 'repurpose' ? 'text-[#4338CA]' : 'text-[#787774]'}`} />
+                    <span>기존 영상 재가공</span>
                   </button>
                 </div>
               </div>
@@ -1098,53 +1233,35 @@ export default function App() {
                 />
               </Suspense>
             ) : studioStep === 'trends' ? (
-              <div className="flex-1 flex flex-col min-h-0 space-y-3 sm:space-y-4 w-full">
-                {/* Step 1 Top Guidance Banner (Notion Minimalist Hero + Dismissible 3-Step Quickstart) */}
+              <div className="flex-1 flex flex-col min-h-0 space-y-3 w-full">
+                {/* Compact Dismissible 3-Step Quickstart Strip */}
                 {showQuickstartBanner && (
-                  <div className="bg-gradient-to-r from-indigo-50 via-white to-amber-50 rounded-2xl p-3.5 sm:p-4 border border-indigo-200/80 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 w-full">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#37352F]">
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white font-black text-[10px]">
-                        3분 완성 가이드
+                  <div className="bg-white rounded-xl px-3.5 py-2.5 border border-[#E9E9E7] flex items-start sm:items-center justify-between gap-2 w-full text-xs text-[#37352F]">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] text-[#3730A3] font-semibold text-[11px]">
+                        빠른 시작
                       </span>
-                      <span className="font-bold">① 아래에서 화제 인물 선택</span>
-                      <span className="text-slate-400">➔</span>
-                      <span className="font-bold">② [✨ 대본 생성] 1클릭</span>
-                      <span className="text-slate-400">➔</span>
-                      <span className="font-bold">③ 사진 넣고 9:16 쇼츠 저장</span>
-                      <span className="text-[11px] text-emerald-700 font-semibold">(API 키 발급 없이 바로 사용 가능)</span>
+                      <span className="font-medium">1. 인물 선택</span>
+                      <span className="text-[#C4C2BC]" aria-hidden="true">/</span>
+                      <span className="font-medium">2. 대본 생성</span>
+                      <span className="text-[#C4C2BC]" aria-hidden="true">/</span>
+                      <span className="font-medium">3. 사진 추가 후 9:16 렌더링</span>
+                      <span className="text-[11px] text-[#787774]">(API 키 없이 바로 시작 가능)</span>
                     </div>
                     <button
                       type="button"
+                      aria-label="빠른 시작 가이드 닫기"
                       onClick={() => {
                         setShowQuickstartBanner(false);
                         try { localStorage.setItem('untold_quickstart_dismissed_v1', '1'); } catch {}
                       }}
-                      className="text-[11px] font-bold text-[#787774] hover:text-[#191919] px-2 py-1 rounded-lg hover:bg-white/80 shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#787774] hover:text-[#191919] p-1 sm:px-2 sm:py-0.5 rounded-md hover:bg-[#F1F1EF] shrink-0 cursor-pointer"
                     >
-                      닫기 ✕
+                      <X className="w-3.5 h-3.5 sm:hidden" />
+                      <span className="hidden sm:inline">닫기</span>
                     </button>
                   </div>
                 )}
-                <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#E9E9E7] shadow-[0_1px_3px_rgba(0,0,0,0.02)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 w-full">
-                  <div className="space-y-1.5 w-full sm:w-auto">
-                    <div className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-md bg-[#F1F1EF] text-[#37352F] text-[11px] font-semibold border border-[#E3E2DE] leading-none">
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                      <span>AutoShorts · 실시간 트렌드 인물 스튜디오</span>
-                    </div>
-                    <h2 className="text-base sm:text-xl font-bold text-[#191919] tracking-tight leading-snug">
-                      인물을 터치하면 3초 후킹 대본 & 쇼츠 영상이 즉시 생성됩니다
-                    </h2>
-                    <p className="text-xs text-[#787774] font-normal">
-                      네이버·유튜브·인스타 100만 뷰 바이럴 인물 클릭 ➔ 감성 자막 & 1080p 고화질 렌더링
-                    </p>
-                  </div>
-
-                  <div className="hidden sm:inline-flex items-center gap-2 bg-[#F1F1EF] px-3.5 py-2 rounded-xl border border-[#E3E2DE] text-xs font-medium text-[#787774] shrink-0">
-                    <span className="text-[#37352F] font-semibold">인물 카드 선택</span>
-                    <span>➔</span>
-                    <span className="text-[#37352F] font-semibold">쇼츠 or 캐러셀</span>
-                  </div>
-                </div>
 
                 {/* Full-width Trend Radar */}
                 <div className="flex-1 min-h-[600px] flex flex-col w-full">
@@ -1262,7 +1379,6 @@ export default function App() {
                     onAnalyzeCustomFigure={handleAnalyzeCustomFigure}
                     onApplyYoutubeBreakouts={handleApplyYoutubeBreakouts}
                     onOpenApiSettings={() => setIsApiSettingsOpen(true)}
-                    onOpenNewsletter={() => setIsNewsletterOpen(true)}
                     channelBranding={channelBranding}
                     onUpdateChannelBranding={handleUpdateChannelBranding}
                     isLoading={isLoadingTrends}
@@ -1446,24 +1562,28 @@ export default function App() {
         )}
       </main>
 
-      {/* Creator-Centric Footer (Desktop only: Hidden on Mobile to prevent clipping & bottom bar overlap) */}
-      <footer className="hidden md:block border-t border-slate-200/90 bg-white/95 backdrop-blur-md py-4 px-4 sm:px-6 lg:px-8 text-xs text-slate-500 mt-auto shrink-0 w-full z-20">
+      {/* Creator-Centric Footer (Warm Notion Surface) */}
+      <footer className="hidden md:block border-t border-[#EDEDEB] bg-[#FBFBFA] py-4 px-4 sm:px-6 lg:px-8 text-xs text-[#787774] mt-auto shrink-0 w-full z-20">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-slate-600">
-            <span className="font-extrabold text-slate-900 tracking-tight">AutoShorts AI 2.0</span>
-            <span>•</span>
+          <div className="flex flex-wrap items-center gap-2 text-[#5C5A54]">
+            <span className="font-bold text-[#191919] tracking-tight">Untold AutoShorts</span>
+            <span aria-hidden="true">·</span>
             <span>화제의 인물 쇼츠 스튜디오</span>
-            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold border border-emerald-200">
-              2차 저작물성 가이드 준수
+            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[11px] font-semibold border border-emerald-200/80">
+              2차 저작물 가이드 준수
             </span>
           </div>
 
-          <div className="flex items-center gap-3 text-slate-500 text-[11px]">
-            <span>100% 브라우저 실시간 렌더링</span>
-            <span>•</span>
-            <span>일레븐랩스 AI 음성 & 자막 싱크</span>
-            <span>•</span>
-            <span className="font-semibold text-slate-700">Untold Studio</span>
+          <div className="flex items-center gap-3 text-[#787774] text-[11px]">
+            <span>브라우저 1080p 실시간 렌더링</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setIsNewsletterOpen(true)}
+              className="text-[#4338CA] hover:underline font-medium cursor-pointer"
+            >
+              매일 07:00 모닝 브리핑 구독
+            </button>
           </div>
         </div>
       </footer>

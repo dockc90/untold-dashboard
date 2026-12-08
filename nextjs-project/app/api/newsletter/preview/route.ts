@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   buildDailyMorningIssue,
   getNewsletterStatus,
+  renderNewsletterEmailHtml,
   renderNewsletterEmailText,
+  renderUnsubscribeHtml,
   unsubscribeNewsletter,
 } from '../../../../lib/newsletterService';
 
@@ -13,10 +15,10 @@ export async function GET(req: NextRequest) {
   if (unsub) {
     try {
       const res = await unsubscribeNewsletter(unsub);
-      return new NextResponse(
-        `<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8" /><title>구독 해지 완료</title></head><body style="font-family:sans-serif;max-width:480px;margin:60px auto;text-align:center;color:#191919;"><h2>구독 해지가 완료되었습니다</h2><p>${res.email} 주소로 더 이상 오전 7시 브리핑이 발송되지 않습니다.</p><p><a href="/" style="color:#4338ca;">Untold AutoShorts로 돌아가기</a></p></body></html>`,
-        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-      );
+      return new NextResponse(renderUnsubscribeHtml(res.email), {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
     } catch (err: any) {
       return NextResponse.json({ error: err?.message || '구독 해지 실패' }, { status: 400 });
     }
@@ -32,6 +34,7 @@ export async function GET(req: NextRequest) {
       {
         status,
         issue,
+        htmlPreview: renderNewsletterEmailHtml(issue),
         textBrief: renderNewsletterEmailText(issue),
       },
       { headers: { 'Cache-Control': 'no-store' } }

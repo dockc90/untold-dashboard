@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { runDailyNewsletterCron } from '../../../../lib/newsletterService';
+import { verifyCronAuthorization } from '../../../../lib/serverSafety';
 
 export const dynamic = 'force-dynamic';
 
 async function handleCron(req: NextRequest) {
-  const cronSecret = process.env.CRON_SECRET?.trim();
-  if (cronSecret) {
-    const authHeader = req.headers.get('authorization');
-    if (authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+  const auth = verifyCronAuthorization(req.headers.get('authorization'), process.env.CRON_SECRET);
+  if (!auth.authorized) {
+    return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
   }
 
   try {

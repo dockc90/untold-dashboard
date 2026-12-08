@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabase';
+import { isSupabaseAdminConfigured, supabaseAdmin } from '@/lib/supabase';
+import { toValidUUID, upsertUntoldProjectSafe } from '@/lib/serverSafety';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 // Memory store for serverless environment & cross-device sync
@@ -18,9 +20,10 @@ if (!globalStore.__untoldActiveDraft) {
 const memProjects: Map<string, any> = globalStore.__untoldProjectsStore;
 const memSyncCodes: Map<string, { projects: any[]; expiresAt: number }> = globalStore.__untoldSyncCodes;
 
-const TMP_FILE = path.join('/tmp', 'untold_projects_store.json');
-const TMP_DRAFT_FILE = path.join('/tmp', 'untold_draft_store.json');
-const TMP_SYNC_CODES_FILE = path.join('/tmp', 'untold_sync_codes_store.json');
+const TMP_DIR = os.tmpdir ? os.tmpdir() : '/tmp';
+const TMP_FILE = path.join(TMP_DIR, 'untold_projects_store.json');
+const TMP_DRAFT_FILE = path.join(TMP_DIR, 'untold_draft_store.json');
+const TMP_SYNC_CODES_FILE = path.join(TMP_DIR, 'untold_sync_codes_store.json');
 
 // Helper to load file persistence into memory
 function loadDiskStore() {
@@ -85,21 +88,6 @@ function saveDraftDisk(draft: any) {
 
 loadDiskStore();
 
-// Helper: Ensure valid UUID format for PostgreSQL UUID column
-function toValidUUID(id: string): string {
-  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  if (uuidRegex.test(id)) return id;
-
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash << 5) - hash + id.charCodeAt(i);
-    hash |= 0;
-  }
-  const hex = Math.abs(hash).toString(16).padStart(8, '0');
-  const timestamp = Date.now().toString(16).padStart(12, '0').slice(-12);
-  return `a1b2c3d4-e5f6-4a7b-8c9d-${hex}${timestamp.slice(-4)}`;
-}
-
 export async function GET(req: Request) {
   try {
     loadDiskStore();
@@ -135,27 +123,28 @@ export async function GET(req: Request) {
     }
 
     // Load from Supabase if configured
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-    if (supabaseUrl && !supabaseUrl.includes('placeholder')) {
+    if (isSupabaseAdminConfigured()) {
       try {
         const { data: jsonProjects, error: jsonErr } = await supabaseAdmin
           .from('untold_projects')
           .select('data')
           .order('created_at', { ascending: false });
 
-        if (!jsonErr && jsonProjects && jsonProjects.length > 0) {
+        if (jsonErr) {
+          console.warn('Supabase untold_projects select warning:', jsonErr.message);
+        } else if (jsonProjects && jsonProjects.length > 0) {
           for (const row of jsonProjects) {
             if (row.data && !row.data.__system && row.data.id) {
               projectMap.set(row.data.id, row.data);
             }
           }
         }
-      } catch (e) {
-        // Fallback to relational or server store
+      } catch (e: any) {
+        console.warn('Supabase untold_projects select error:', e?.message || e);
       }
 
       try {
-        const { data: rows } = await supabaseAdmin
+        const { data: rows, error: relErr } = await supabaseAdmin
           .from('shorts_projects')
           .select(`
             *,
@@ -165,7 +154,9 @@ export async function GET(req: Request) {
           `)
           .order('created_at', { ascending: false });
 
-        if (rows && rows.length > 0) {
+        if (relErr) {
+          console.warn('Supabase shorts_projects select warning:', relErr.message);
+        } else if (rows && rows.length > 0) {
           rows.forEach((row: any) => {
             const meta = Array.isArray(row.project_metadata) ? row.project_metadata[0] : row.project_metadata;
             const hooks = (row.project_hooks || []).map((h: any) => ({
@@ -314,25 +305,22 @@ export async function POST(req: Request) {
     }
     saveDiskStore();
 
-    // 2. Upsert to Supabase if credentials exist
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-    if (supabaseUrl && !supabaseUrl.includes('placeholder')) {
-      try {
-        await supabaseAdmin
-          .from('untold_projects')
-          .upsert(
-            {
-              id: projectId,
-              figure_name: enrichedProject.figureName,
-              category: enrichedProject.category || 'entertainment',
-              full_script: enrichedProject.fullScript || '',
-              data: enrichedProject,
-              updated_at: nowIso,
-            },
-            { onConflict: 'id' }
-          );
-      } catch (e) {
-        console.warn('Supabase save skipped/failed:', e);
+    // 2. Upsert to Supabase if credentials exist (checks { error } & auto-falls back if full_script not migrated)
+    let supabaseSynced = false;
+    let supabaseWarning: string | undefined;
+    if (isSupabaseAdminConfigured()) {
+      const upsertRes = await upsertUntoldProjectSafe(supabaseAdmin, {
+        id: projectId,
+        figure_name: enrichedProject.figureName,
+        category: enrichedProject.category || 'entertainment',
+        full_script: enrichedProject.fullScript || '',
+        data: enrichedProject,
+        updated_at: nowIso,
+      });
+      supabaseSynced = upsertRes.ok;
+      if (!upsertRes.ok) {
+        supabaseWarning = upsertRes.error;
+        console.warn('Supabase save warning:', upsertRes.error);
       }
     }
 
@@ -340,6 +328,8 @@ export async function POST(req: Request) {
       success: true,
       savedId: projectId,
       savedAt: nowIso,
+      supabaseSynced,
+      ...(supabaseWarning ? { supabaseWarning } : {}),
       source: 'server_cloud_sync',
     });
   } catch (err: any) {
@@ -361,13 +351,20 @@ export async function DELETE(req: Request) {
     saveDiskStore();
 
     // Remove from Supabase if configured
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-    if (supabaseUrl && !supabaseUrl.includes('placeholder')) {
+    if (isSupabaseAdminConfigured()) {
       try {
         const uuidId = toValidUUID(id);
-        await supabaseAdmin.from('untold_projects').delete().eq('id', id);
-        await supabaseAdmin.from('shorts_projects').delete().eq('id', uuidId);
-      } catch (e) {}
+        const { error: delUntoldErr } = await supabaseAdmin.from('untold_projects').delete().eq('id', id);
+        if (delUntoldErr) {
+          console.warn('Supabase untold_projects delete warning:', delUntoldErr.message);
+        }
+        const { error: delShortsErr } = await supabaseAdmin.from('shorts_projects').delete().eq('id', uuidId);
+        if (delShortsErr) {
+          console.warn('Supabase shorts_projects delete warning:', delShortsErr.message);
+        }
+      } catch (e: any) {
+        console.warn('Supabase delete error:', e?.message || e);
+      }
     }
 
     return NextResponse.json({ success: true, deletedId: id });

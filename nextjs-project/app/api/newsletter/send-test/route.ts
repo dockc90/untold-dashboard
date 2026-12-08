@@ -4,6 +4,7 @@ import {
   getNewsletterStatus,
   isValidEmail,
   normalizeEmail,
+  renderNewsletterEmailHtml,
   renderNewsletterEmailText,
   sendNewsletterEmail,
   subscribeNewsletter,
@@ -25,7 +26,7 @@ export async function POST(req: NextRequest) {
       forceRefresh: Boolean(body?.forceRefresh),
       geminiKey,
     });
-    const sendRes = await sendNewsletterEmail(email, issue);
+    const sendRes = await sendNewsletterEmail(email, issue, { idempotencySalt: `test-${Date.now()}` });
     const status = await getNewsletterStatus();
 
     return NextResponse.json({
@@ -37,7 +38,8 @@ export async function POST(req: NextRequest) {
         ? `${email} 주소로 오늘(${issue.dateKst}) 오전 7시 브리핑 샘플 메일을 발송했습니다.`
         : sendRes.error || '메일 발송 설정이 필요합니다.',
       issue,
-      textBrief: renderNewsletterEmailText(issue),
+      htmlPreview: renderNewsletterEmailHtml(issue, email),
+      textBrief: renderNewsletterEmailText(issue, email),
     });
   } catch (err: any) {
     return NextResponse.json({ ok: false, error: err?.message || '테스트 메일 발송 실패' }, { status: 500 });

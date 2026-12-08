@@ -130,14 +130,47 @@ CREATE TABLE IF NOT EXISTS public.untold_projects (
     figure_name TEXT NOT NULL,
     category TEXT,
     target_persona TEXT,
+    full_script TEXT,
     data JSONB NOT NULL,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
+ALTER TABLE public.untold_projects ADD COLUMN IF NOT EXISTS full_script TEXT;
 ALTER TABLE public.untold_projects ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Anyone can select untold projects" ON public.untold_projects FOR SELECT TO anon, authenticated USING (true);
 CREATE POLICY "Anyone can insert untold projects" ON public.untold_projects FOR INSERT TO anon, authenticated WITH CHECK (true);
 CREATE POLICY "Anyone can update untold projects" ON public.untold_projects FOR UPDATE TO anon, authenticated USING (true);
 CREATE POLICY "Anyone can delete untold projects" ON public.untold_projects FOR DELETE TO anon, authenticated USING (true);
+
+-- 11. NEWSLETTER SUBSCRIBERS & DAILY 07:00 KST BRIEFING ISSUES
+CREATE TABLE IF NOT EXISTS public.newsletter_subscribers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email TEXT NOT NULL UNIQUE,
+    name TEXT,
+    send_hour_kst INT DEFAULT 7 NOT NULL,
+    is_active BOOLEAN DEFAULT true NOT NULL,
+    last_sent_kst DATE,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.newsletter_issues (
+    issue_date DATE PRIMARY KEY,
+    subject TEXT NOT NULL,
+    preview_text TEXT,
+    summary TEXT,
+    revisit_note TEXT,
+    items_json JSONB DEFAULT '[]'::JSONB NOT NULL,
+    upcoming_json JSONB DEFAULT '[]'::JSONB NOT NULL,
+    html_body TEXT,
+    sent_count INT DEFAULT 0 NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL
+);
+
+ALTER TABLE public.newsletter_subscribers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.newsletter_issues ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Service role manages newsletter subscribers" ON public.newsletter_subscribers FOR ALL TO service_role USING (true) WITH CHECK (true);
+CREATE POLICY "Anyone can read newsletter issues" ON public.newsletter_issues FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "Service role manages newsletter issues" ON public.newsletter_issues FOR ALL TO service_role USING (true) WITH CHECK (true);
 `;

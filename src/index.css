@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Do+Hyeon&family=Jua&family=Noto+Sans+KR:wght@400;700;900&family=Song+Myung&family=Gowun+Dodum&display=swap');
-@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css');
 @import "tailwindcss";
 
 @font-face {
@@ -18,19 +16,55 @@
   font-display: swap;
 }
 
-/* Base styling */
+:root {
+  --surface-canvas: #fbfbfa;
+  --surface-card: #ffffff;
+  --surface-subtle: #f1f1ef;
+  --surface-recessed: #f7f7f5;
+  --border-subtle: #ededeb;
+  --border-default: #e3e2de;
+  --ink-primary: #191919;
+  --ink-body: #37352f;
+  --ink-secondary: #5c5a54;
+  --ink-muted: #787774;
+  --accent-primary: #4338ca;
+  --action-primary: #23272a;
+}
+
+/* Base styling & browser surface craft */
 html, body {
   width: 100%;
   max-width: 100%;
   overflow-x: hidden;
   margin: 0;
   padding: 0;
+  background-color: var(--surface-canvas);
+  color: var(--ink-body);
   font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
+  caret-color: var(--accent-primary);
+}
+
+::selection {
+  background-color: #e4e2fa;
+  color: var(--ink-primary);
+}
+
+a {
+  text-underline-offset: 3px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 #root {
@@ -54,11 +88,29 @@ html, body {
   margin-bottom: env(safe-area-inset-bottom, 16px);
 }
 
-/* Match mobile input/select/textarea typography with compact UI tone & manner */
+/* Keep mobile form controls comfortable and prevent iOS Safari zoom on focus */
 @media (max-width: 768px) {
-  input, select, textarea {
-    font-size: 13px;
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    font-size: 16px;
   }
+}
+
+/* Subtle scrollbar matching the warm Notion surface */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d8d7d2;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #b9b7b0;
 }
 
 /* Enable smooth momentum scrolling on touch devices */

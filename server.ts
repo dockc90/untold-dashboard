@@ -13,42 +13,82 @@ import {
   getNewsletterStatus,
   isValidEmail,
   normalizeEmail,
+  renderNewsletterEmailHtml,
   renderNewsletterEmailText,
+  renderUnsubscribeHtml,
   runDailyNewsletterCron,
   sendNewsletterEmail,
   subscribeNewsletter,
   unsubscribeNewsletter,
 } from './nextjs-project/lib/newsletterService.ts';
-
-dotenv.config();
+import {
+  isAllowedYouTubeApiPath,
+  normalizeSupabaseUrl,
+  toValidUUID,
+  upsertUntoldProjectSafe,
+  verifyCronAuthorization,
+} from './nextjs-project/lib/serverSafety.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Load .env first, then override with .env.local (matches Vite/Next.js env precedence)
+dotenv.config({ path: path.join(__dirname, '.env') });
+if (fs.existsSync(path.join(__dirname, '.env.local'))) {
+  dotenv.config({ path: path.join(__dirname, '.env.local'), override: true });
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
-// Initialize Supabase Admin client
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
-const supabase = (supabaseUrl && supabaseKey && !supabaseUrl.includes('placeholder')) 
-  ? createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } }) 
-  : null;
+// Initialize Supabase Admin client (with normalized URL & placeholder guard)
+const rawSupabaseUrl =
+  process.env.NEXT_PUBLIC_SUPABASE_URL ||
+  process.env.VITE_SUPABASE_URL ||
+  process.env.SUPABASE_URL ||
+  '';
+const supabaseUrl = normalizeSupabaseUrl(rawSupabaseUrl);
+const supabaseKey = (
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  ''
+).trim();
+const supabase =
+  supabaseUrl &&
+  supabaseKey &&
+  !supabaseUrl.includes('placeholder') &&
+  supabaseKey !== 'placeholder' &&
+  supabaseUrl.startsWith('https://')
+    ? createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false, autoRefreshToken: false } })
+    : null;
 
-function toValidUUID(id: string): string {
-  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  if (uuidRegex.test(id)) return id;
-
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash << 5) - hash + id.charCodeAt(i);
-    hash |= 0;
+// Healthcheck endpoint (non-secret runtime diagnostics)
+app.get('/api/health', async (_req, res) => {
+  try {
+    const nlStatus = await getNewsletterStatus();
+    return res.json({
+      ok: true,
+      runtime: 'express',
+      supabaseConfigured: Boolean(supabase),
+      supabaseMode: process.env.SUPABASE_SERVICE_ROLE_KEY
+        ? 'service_role'
+        : supabase
+        ? 'anon'
+        : 'none',
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      emailConfigured: nlStatus.emailConfigured,
+      emailProvider: nlStatus.emailProvider,
+      cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Health check failed' });
   }
-  const hex = Math.abs(hash).toString(16).padStart(8, '0');
-  return `a1b2c3d4-e5f6-4a7b-8c9d-${hex.padEnd(12, '0').slice(0, 12)}`;
-}
+});
 
 // Initialize GoogleGenAI server-side with telemetry header
 const ai = new GoogleGenAI({
@@ -160,7 +200,7 @@ app.get('/api/newsletter/preview', async (req, res) => {
   if (unsub) {
     try {
       const r = await unsubscribeNewsletter(unsub);
-      return res.send(`<html><body style="font-family:sans-serif;text-align:center;margin-top:60px;"><h2>구독 해지 완료</h2><p>${r.email}</p></body></html>`);
+      return res.type('html').send(renderUnsubscribeHtml(r.email));
     } catch (err: any) {
       return res.status(400).json({ error: err?.message || '구독 해지 실패' });
     }
@@ -168,7 +208,13 @@ app.get('/api/newsletter/preview', async (req, res) => {
   try {
     const forceRefresh = req.query.force === '1';
     const [status, issue] = await Promise.all([getNewsletterStatus(), buildDailyMorningIssue({ forceRefresh })]);
-    return res.json({ status, issue, textBrief: renderNewsletterEmailText(issue) });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      status,
+      issue,
+      htmlPreview: renderNewsletterEmailHtml(issue),
+      textBrief: renderNewsletterEmailText(issue),
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || '뉴스레터 미리보기 실패' });
   }
@@ -204,16 +250,17 @@ app.post('/api/newsletter/send-test', async (req, res) => {
       forceRefresh: Boolean(req.body?.forceRefresh),
       geminiKey: req.body?.geminiKey,
     });
-    const sendRes = await sendNewsletterEmail(email, issue);
+    const sendRes = await sendNewsletterEmail(email, issue, { idempotencySalt: `test-${Date.now()}` });
     const status = await getNewsletterStatus();
     return res.json({
       ok: sendRes.ok,
       configured: sendRes.configured,
       provider: sendRes.provider,
       status,
-      message: sendRes.ok ? `${email}로 샘플 메일을 발송했습니다.` : sendRes.error,
+      message: sendRes.ok ? `${email} 주소로 오늘(${issue.dateKst}) 샘플 브리핑을 발송했습니다.` : sendRes.error,
       issue,
-      textBrief: renderNewsletterEmailText(issue),
+      htmlPreview: renderNewsletterEmailHtml(issue, email),
+      textBrief: renderNewsletterEmailText(issue, email),
     });
   } catch (err: any) {
     return res.status(500).json({ ok: false, error: err?.message || '테스트 발송 실패' });
@@ -221,6 +268,10 @@ app.post('/api/newsletter/send-test', async (req, res) => {
 });
 
 app.all('/api/newsletter/cron', async (req, res) => {
+  const auth = verifyCronAuthorization(req.headers.authorization, process.env.CRON_SECRET);
+  if (!auth.authorized) {
+    return res.status(401).json({ ok: false, error: 'Unauthorized' });
+  }
   try {
     const result = await runDailyNewsletterCron({ forceResendSameDay: req.query.force === '1' });
     return res.json(result);
@@ -1407,13 +1458,13 @@ app.post('/api/tts', async (req, res) => {
 app.post('/api/youtube/proxy', async (req, res) => {
   try {
     const body = req.body || {};
-    const pathStr = String(body.path || '');
+    const pathStr = String(body.path || '').trim();
     const params = (body.params && typeof body.params === 'object' ? body.params : {}) as Record<string, any>;
     const key = String(body.apiKey || process.env.YOUTUBE_API_KEY || process.env.VITE_YOUTUBE_API_KEY || '').trim();
     if (!key) {
       return res.status(401).json({ error: 'YouTube API key not configured' });
     }
-    if (!pathStr.startsWith('/')) {
+    if (!isAllowedYouTubeApiPath(pathStr)) {
       return res.status(400).json({ error: 'Invalid YouTube API path' });
     }
     const u = new URL('https://www.googleapis.com/youtube/v3' + pathStr);
@@ -1421,7 +1472,7 @@ app.post('/api/youtube/proxy', async (req, res) => {
       if (v != null && v !== '') u.searchParams.set(k, String(v));
     });
     u.searchParams.set('key', key);
-    const ytRes = await fetch(u.toString());
+    const ytRes = await fetch(u.toString(), { signal: AbortSignal.timeout(10000) });
     const data = await ytRes.json().catch(() => ({}));
     return res.status(ytRes.status).json(data);
   } catch (err: any) {
@@ -1456,17 +1507,21 @@ app.get('/api/projects', async (req, res) => {
 
     if (supabase) {
       try {
-        const { data: untoldData } = await supabase
+        const { data: untoldData, error: untoldErr } = await supabase
           .from('untold_projects')
           .select('data')
           .order('created_at', { ascending: false });
 
-        if (untoldData && untoldData.length > 0) {
+        if (untoldErr) {
+          console.warn('Supabase untold_projects select warning:', untoldErr.message);
+        } else if (untoldData && untoldData.length > 0) {
           untoldData.forEach((row: any) => {
             if (row.data && !row.data.__system && row.data.id) projectMap.set(row.data.id, row.data);
           });
         }
-      } catch (e) {}
+      } catch (e: any) {
+        console.warn('Supabase untold_projects select error:', e?.message || e);
+      }
     }
 
     const projects = Array.from(projectMap.values()).sort((a, b) => {
@@ -1535,25 +1590,55 @@ app.post('/api/projects', async (req, res) => {
     };
 
     serverProjectsStore.set(projectId, enrichedProject);
+
+    // Sync-code channel parity with Next.js API route
+    const activeSyncCode = body.sync_code || body.syncCode;
+    if (activeSyncCode) {
+      const codeKey = String(activeSyncCode).replace(/[^0-9]/g, '');
+      if (codeKey.length === 6) {
+        const entry = serverSyncCodes.get(codeKey);
+        if (entry) {
+          const pIdx = entry.projects.findIndex((p: any) => p && p.id === projectId);
+          if (pIdx >= 0) entry.projects[pIdx] = enrichedProject;
+          else entry.projects.unshift(enrichedProject);
+          entry.expiresAt = Date.now() + 365 * 24 * 60 * 60 * 1000;
+          serverSyncCodes.set(codeKey, entry);
+        } else {
+          serverSyncCodes.set(codeKey, {
+            projects: [enrichedProject],
+            expiresAt: Date.now() + 365 * 24 * 60 * 60 * 1000,
+          });
+        }
+      }
+    }
     persistServerStore();
 
+    let supabaseSynced = false;
+    let supabaseWarning: string | undefined;
     if (supabase) {
-      try {
-        await supabase.from('untold_projects').upsert(
-          {
-            id: projectId,
-            figure_name: enrichedProject.figureName,
-            category: enrichedProject.category || 'entertainment',
-            full_script: enrichedProject.fullScript || '',
-            data: enrichedProject,
-            updated_at: nowIso,
-          },
-          { onConflict: 'id' }
-        );
-      } catch (e) {}
+      const upsertRes = await upsertUntoldProjectSafe(supabase, {
+        id: projectId,
+        figure_name: enrichedProject.figureName,
+        category: enrichedProject.category || 'entertainment',
+        full_script: enrichedProject.fullScript || '',
+        data: enrichedProject,
+        updated_at: nowIso,
+      });
+      supabaseSynced = upsertRes.ok;
+      if (!upsertRes.ok) {
+        supabaseWarning = upsertRes.error;
+        console.warn('Supabase project upsert warning:', upsertRes.error);
+      }
     }
 
-    return res.json({ success: true, savedId: projectId, savedAt: nowIso, source: 'server_cloud_sync' });
+    return res.json({
+      success: true,
+      savedId: projectId,
+      savedAt: nowIso,
+      supabaseSynced,
+      ...(supabaseWarning ? { supabaseWarning } : {}),
+      source: 'server_cloud_sync',
+    });
   } catch (err: any) {
     console.error('Error saving project:', err.message);
     return res.status(500).json({ error: err.message });
@@ -1573,9 +1658,17 @@ app.delete('/api/projects', async (req, res) => {
     if (supabase) {
       try {
         const uuidId = toValidUUID(id);
-        await supabase.from('untold_projects').delete().eq('id', id);
-        await supabase.from('shorts_projects').delete().eq('id', uuidId);
-      } catch (e) {}
+        const { error: delUntoldErr } = await supabase.from('untold_projects').delete().eq('id', id);
+        if (delUntoldErr) {
+          console.warn('Supabase untold_projects delete warning:', delUntoldErr.message);
+        }
+        const { error: delShortsErr } = await supabase.from('shorts_projects').delete().eq('id', uuidId);
+        if (delShortsErr) {
+          console.warn('Supabase shorts_projects delete warning:', delShortsErr.message);
+        }
+      } catch (e: any) {
+        console.warn('Supabase delete error:', e?.message || e);
+      }
     }
 
     return res.json({ success: true, deletedId: id });
@@ -1583,6 +1676,21 @@ app.delete('/api/projects', async (req, res) => {
     console.error('Error deleting project:', err.message);
     return res.status(500).json({ error: err.message });
   }
+});
+
+// Structured JSON error handler for malformed JSON / oversized payloads
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!err) return next();
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: '요청 본문이 너무 큽니다. 사진 크기를 줄여 다시 시도해 주세요.' });
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    return res.status(400).json({ error: '올바른 JSON 형식이 아닙니다.' });
+  }
+  if (req.path.startsWith('/api/')) {
+    return res.status(err.status || 500).json({ error: err.message || '서버 내부 오류가 발생했습니다.' });
+  }
+  return next(err);
 });
 
 // Integrate Vite dev server middleware or serve dist in production
@@ -1602,9 +1710,20 @@ async function startServer() {
   }
 
   const portNum = Number(PORT) || 3500;
-  app.listen(portNum, '0.0.0.0', () => {
-    console.log(`AutoShorts (Untold) Server running on http://localhost:${portNum} (Network: http://192.168.110.102:${portNum})`);
+  const server = app.listen(portNum, '0.0.0.0', () => {
+    console.log(`AutoShorts (Untold) Server running on http://localhost:${portNum}`);
+  });
+  server.on('error', (err: any) => {
+    if (err?.code === 'EADDRINUSE') {
+      console.error(`Port ${portNum} is already in use. Set PORT=<port> to run on another port.`);
+    } else {
+      console.error('Server listen error:', err);
+    }
+    process.exit(1);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

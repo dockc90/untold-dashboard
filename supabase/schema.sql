@@ -233,10 +233,15 @@ CREATE TABLE IF NOT EXISTS public.untold_projects (
     figure_name TEXT NOT NULL,
     category TEXT,
     target_persona TEXT,
+    full_script TEXT,
     data JSONB NOT NULL,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
+
+-- Safe idempotent migration for existing deployments missing full_script
+ALTER TABLE public.untold_projects ADD COLUMN IF NOT EXISTS full_script TEXT;
+CREATE INDEX IF NOT EXISTS idx_untold_projects_updated_at ON public.untold_projects(updated_at DESC);
 
 ALTER TABLE public.untold_projects ENABLE ROW LEVEL SECURITY;
 
@@ -303,7 +308,7 @@ CREATE POLICY "Users can modify project metadata"
     ));
 
 -- ==============================================================================
--- 10. NEWSLETTER SUBSCRIBERS & DAILY 07:00 KST BRIEFING ISSUES
+-- 11. NEWSLETTER SUBSCRIBERS & DAILY 07:00 KST BRIEFING ISSUES
 -- ==============================================================================
 CREATE TABLE IF NOT EXISTS public.newsletter_subscribers (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -316,13 +321,44 @@ CREATE TABLE IF NOT EXISTS public.newsletter_subscribers (
     updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_newsletter_subscribers_active ON public.newsletter_subscribers(is_active, last_sent_kst);
+
 CREATE TABLE IF NOT EXISTS public.newsletter_issues (
     issue_date DATE PRIMARY KEY,
     subject TEXT NOT NULL,
+    preview_text TEXT,
     summary TEXT,
+    revisit_note TEXT,
     items_json JSONB DEFAULT '[]'::JSONB NOT NULL,
     upcoming_json JSONB DEFAULT '[]'::JSONB NOT NULL,
     html_body TEXT,
     sent_count INT DEFAULT 0 NOT NULL,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()) NOT NULL
 );
+
+ALTER TABLE public.newsletter_issues ADD COLUMN IF NOT EXISTS preview_text TEXT;
+ALTER TABLE public.newsletter_issues ADD COLUMN IF NOT EXISTS revisit_note TEXT;
+
+-- Protect subscriber PII from direct anon client reads (accessed via server service role)
+ALTER TABLE public.newsletter_subscribers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.newsletter_issues ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Service role manages newsletter subscribers" ON public.newsletter_subscribers;
+CREATE POLICY "Service role manages newsletter subscribers"
+    ON public.newsletter_subscribers FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Anyone can read newsletter issues" ON public.newsletter_issues;
+CREATE POLICY "Anyone can read newsletter issues"
+    ON public.newsletter_issues FOR SELECT
+    TO anon, authenticated
+    USING (true);
+
+DROP POLICY IF EXISTS "Service role manages newsletter issues" ON public.newsletter_issues;
+CREATE POLICY "Service role manages newsletter issues"
+    ON public.newsletter_issues FOR ALL
+    TO service_role
+    USING (true)
+    WITH CHECK (true);

@@ -155,20 +155,29 @@ export async function saveProjectToSupabase(project: ShortsProject, syncCodeOver
   try {
     const uuidId = toValidUUID(project.id);
 
-    // Try untold_projects table
-    const { error: untoldErr } = await supabase
+    // Try untold_projects table (with automatic fallback if remote table has not migrated full_script yet)
+    const nowIso = new Date().toISOString();
+    const baseRow = {
+      id: project.id,
+      figure_name: project.figureName,
+      category: project.category,
+      data: { ...project, isSaved: true },
+      updated_at: nowIso,
+    };
+    let { error: untoldErr } = await supabase
       .from('untold_projects')
       .upsert(
         {
-          id: project.id,
-          figure_name: project.figureName,
-          category: project.category,
+          ...baseRow,
           full_script: project.fullScript,
-          data: { ...project, isSaved: true },
-          updated_at: new Date().toISOString(),
         },
         { onConflict: 'id' }
       );
+
+    if (untoldErr && (untoldErr.code === 'PGRST204' || untoldErr.code === '42703' || /full_script/i.test(untoldErr.message || ''))) {
+      const retry = await supabase.from('untold_projects').upsert(baseRow, { onConflict: 'id' });
+      untoldErr = retry.error;
+    }
 
     if (!untoldErr) return true;
 
