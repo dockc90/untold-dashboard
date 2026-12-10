@@ -628,7 +628,7 @@ async function generateDailyMorningIssueInternal(
 
   if (apiKey) {
     try {
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } });
       const briefText = liveSignals?.formattedBrief
         ? `\n[실시간 수집 신호 (${dateKst} KST)]\n${liveSignals.formattedBrief}\n`
         : '';

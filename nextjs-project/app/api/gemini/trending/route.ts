@@ -7,6 +7,7 @@ const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || 
 const ai = new GoogleGenAI({
   apiKey: apiKey || '',
   httpOptions: {
+    apiVersion: 'v1beta',
     headers: {
       'User-Agent': 'aistudio-build',
     },
@@ -403,7 +404,7 @@ export async function POST(request: Request) {
   }
   const runtimeAi = runtimeKey === apiKey
     ? ai
-    : new GoogleGenAI({ apiKey: runtimeKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+    : new GoogleGenAI({ apiKey: runtimeKey, httpOptions: { apiVersion: 'v1beta', headers: { 'User-Agent': 'aistudio-build' } } });
 
   const targetCount = category === 'all' ? '18~20명' : '12~14명';
   const todayStr = liveSignals?.todayKst || new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });

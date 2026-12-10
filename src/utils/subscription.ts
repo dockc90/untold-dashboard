@@ -39,7 +39,7 @@ export const PLAN_CATALOG: Record<
     monthlyCredits: 100,
     badge: '인기 1위',
     features: [
-      '월 100편 AI 대본 + ElevenLabs v4 성우 무제한 포함',
+      '월 100편 AI 대본 + Google Gemini 3.8 TTS 성우 무제한 포함',
       '내 채널 단일 카테고리 고정 & 논란 우회 공략 무제한',
       '1인 언론사 협찬 단가표·제안서 자동 생성기',
       '1080p 고화질 워터마크 없는 쇼츠 렌더링',

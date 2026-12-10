@@ -17,7 +17,6 @@ import { UserAccountState } from '../utils/subscription';
 import {
   getActiveGeminiKey,
   getActiveYoutubeKey,
-  getActiveElevenLabsKey,
 } from '../services/sinsooApi';
 
 export type AppTab = 'studio' | 'carousel' | 'viral' | 'saved' | 'about';
@@ -51,13 +50,11 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const [hasGemini, setHasGemini] = useState(() => Boolean(getActiveGeminiKey()));
   const [hasYt, setHasYt] = useState(() => Boolean(getActiveYoutubeKey()));
-  const [hasEleven, setHasEleven] = useState(() => Boolean(getActiveElevenLabsKey()));
 
   useEffect(() => {
     const syncKeys = () => {
       setHasGemini(Boolean(getActiveGeminiKey()));
       setHasYt(Boolean(getActiveYoutubeKey()));
-      setHasEleven(Boolean(getActiveElevenLabsKey()));
     };
     window.addEventListener('autoshorts:sinsoo-settings-changed', syncKeys);
     return () => window.removeEventListener('autoshorts:sinsoo-settings-changed', syncKeys);
@@ -275,12 +272,11 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   onClick={onOpenApiSettings}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F1F1EF] border border-[#E3E2DE] text-xs font-medium text-[#37352F] transition-colors cursor-pointer"
-                  title="Gemini · YouTube · ElevenLabs API 설정"
+                  title="Gemini · YouTube API 설정"
                 >
                   <span className="inline-flex items-center gap-1" aria-hidden="true">
                     <span className={`w-1.5 h-1.5 rounded-full ${hasGemini ? 'bg-emerald-500' : 'bg-[#C4C2BC]'}`} />
                     <span className={`w-1.5 h-1.5 rounded-full ${hasYt ? 'bg-emerald-500' : 'bg-[#C4C2BC]'}`} />
-                    <span className={`w-1.5 h-1.5 rounded-full ${hasEleven ? 'bg-emerald-500' : 'bg-[#C4C2BC]'}`} />
                   </span>
                   <KeyRound className="w-3.5 h-3.5 text-[#5C5A54]" />
                   <span>API 설정</span>

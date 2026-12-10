@@ -51,6 +51,7 @@ import {
 import { generateClientFallbackScript } from './utils/fallbackGenerator';
 import { getSceneFallbackImage } from './utils/sceneImages';
 import { analyzeLiveFigure, fetchLiveTrendingFigures, formatKoreanViewCount, generateShortsScriptDirect, getActiveGeminiKey, loadSinsooSettings } from './services/sinsooApi';
+import { resolveVoiceOption } from './data/voices';
 import { loadAccountState, consumeAccountCredit, UserAccountState } from './utils/subscription';
 
 const LIVE_TRENDS_CACHE_KEY = 'autoshorts_live_trends_v2';
@@ -506,8 +507,10 @@ export default function App() {
             estimatedSeconds: 45,
             createdAt: new Date().toISOString(),
             isSaved: false,
-            selectedVoiceId: 'voice-1',
+            selectedVoiceId: resolveVoiceOption(loadSinsooSettings().voice).id,
             voiceSpeedMultiplier: 1.1,
+            ttsModel: loadSinsooSettings().ttsModel,
+            ttsStyle: loadSinsooSettings().ttsStyle,
             photoAspectRatio: '1:1',
             backdropStyle: 'blur',
           };
@@ -1048,8 +1051,10 @@ export default function App() {
         estimatedSeconds,
         createdAt: new Date().toISOString(),
         isSaved: false,
-        selectedVoiceId: currentProject?.selectedVoiceId || 'voice-1',
+        selectedVoiceId: resolveVoiceOption(currentProject?.selectedVoiceId || loadSinsooSettings().voice).id,
         voiceSpeedMultiplier: currentProject?.voiceSpeedMultiplier || 1.1,
+        ttsModel: currentProject?.ttsModel || loadSinsooSettings().ttsModel,
+        ttsStyle: currentProject?.ttsStyle || loadSinsooSettings().ttsStyle,
         photoAspectRatio: currentProject?.photoAspectRatio || '1:1',
         backdropStyle: currentProject?.backdropStyle || 'blur',
       };
@@ -1358,8 +1363,10 @@ export default function App() {
                           estimatedSeconds: 60,
                           createdAt: new Date().toISOString(),
                           isSaved: false,
-                          selectedVoiceId: 'voice-1',
+                          selectedVoiceId: resolveVoiceOption(loadSinsooSettings().voice).id,
                           voiceSpeedMultiplier: 1.1,
+                          ttsModel: loadSinsooSettings().ttsModel,
+                          ttsStyle: loadSinsooSettings().ttsStyle,
                           photoAspectRatio: '1:1',
                           backdropStyle: 'blur'
                         };
@@ -1664,8 +1671,10 @@ export default function App() {
                 estimatedSeconds: 45,
                 createdAt: new Date().toISOString(),
                 isSaved: false,
-                selectedVoiceId: currentProject?.selectedVoiceId || 'voice-1',
+                selectedVoiceId: resolveVoiceOption(currentProject?.selectedVoiceId || loadSinsooSettings().voice).id,
                 voiceSpeedMultiplier: currentProject?.voiceSpeedMultiplier || 1.1,
+                ttsModel: currentProject?.ttsModel || loadSinsooSettings().ttsModel,
+                ttsStyle: currentProject?.ttsStyle || loadSinsooSettings().ttsStyle,
                 photoAspectRatio: currentProject?.photoAspectRatio || '1:1',
                 backdropStyle: currentProject?.backdropStyle || 'blur',
               };

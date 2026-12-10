@@ -15,10 +15,6 @@ const LS_MODEL_STATE = 'autoshorts.sinsoo.modelState.v1';
 export interface SinsooSettings {
   geminiKey: string;
   ytKey: string;
-  elevenLabsKey: string;
-  ttsProvider: 'elevenlabs' | 'gemini';
-  elevenLabsModel: string;
-  elevenLabsVoiceId: string;
   model: string;
   models: string[];
   okModels: string[];
@@ -43,19 +39,28 @@ export interface SinsooSettings {
   analysisRes: 'auto' | 'low' | 'medium';
 }
 
-export const ELEVENLABS_MODELS = [
-  { id: 'eleven_v4', label: 'Eleven v4 (최신 · 유료 구독 기본)' },
-  { id: 'eleven_multilingual_v2', label: 'Multilingual v2 (다국어 안정형)' },
-  { id: 'eleven_flash_v2_5', label: 'Flash v2.5 (초저지연 고속)' },
+export const GEMINI_TTS_MODELS = [
+  {
+    id: 'gemini-3.8-flash-tts',
+    label: 'Gemini 3.8 Flash TTS (기본 · 고품질 다큐/감성)',
+    shortName: 'Gemini 3.8 Flash TTS',
+    tag: '최신 최고품질',
+    desc: '자연스러운 호흡과 speech_metadata 연기 디렉팅에 최적화된 Google 플래그십 음성 모델',
+    badge: '다큐·쇼츠 추천',
+  },
+  {
+    id: 'gemini-3.8-flash-lite-tts',
+    label: 'Gemini 3.8 Flash-Lite TTS (초고속 · 대량 생성)',
+    shortName: 'Gemini 3.8 Flash-Lite TTS',
+    tag: '초고속 경량',
+    desc: '빠른 응답 속도와 높은 처리량에 최적화된 초저지연·저비용 Google 음성 모델',
+    badge: '초고속 렌더',
+  },
 ] as const;
 
 export const DEFAULT_SINSOO_SETTINGS: SinsooSettings = {
   geminiKey: '',
   ytKey: '',
-  elevenLabsKey: '',
-  ttsProvider: 'gemini',
-  elevenLabsModel: 'eleven_v4',
-  elevenLabsVoiceId: 'JBFqnCBsd6RMkjVDRZzb',
   model: 'gemini-4-neon',
   models: [
     'gemini-4-neon',
@@ -69,13 +74,7 @@ export const DEFAULT_SINSOO_SETTINGS: SinsooSettings = {
   ],
   okModels: [],
   ttsModel: 'gemini-3.8-flash-tts',
-  ttsModels: [
-    'gemini-3.8-flash-tts',
-    'gemini-3.8-flash-lite-tts',
-    'gemini-3.1-flash-tts-preview',
-    'gemini-2.5-flash-preview-tts',
-    'gemini-2.5-pro-preview-tts',
-  ],
+  ttsModels: ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'],
   voice: 'Kore',
   ttsStyle: '차분하고 또렷한 다큐멘터리 내레이션',
   imgModel: 'gemini-nano-banana-2.1',
@@ -129,9 +128,6 @@ export const GEMINI_FALLBACK_CATALOG = {
   tts: [
     'gemini-3.8-flash-tts',
     'gemini-3.8-flash-lite-tts',
-    'gemini-3.1-flash-tts-preview',
-    'gemini-2.5-flash-preview-tts',
-    'gemini-2.5-pro-preview-tts',
   ],
   image: [
     'gemini-nano-banana-2.1',
@@ -210,20 +206,27 @@ export function listGeminiVoices(): GeminiVoiceInfo[] {
 }
 
 export class SinsooApiError extends Error {
-  api: 'gemini' | 'youtube' | 'elevenlabs' | 'parse';
+  api: 'gemini' | 'youtube' | 'parse';
   status: number;
   raw?: unknown;
   aborted?: 'timeout' | 'cancel';
   daily?: boolean;
   wait?: string;
 
-  constructor(api: 'gemini' | 'youtube' | 'elevenlabs' | 'parse', status: number, message: string, raw?: unknown) {
+  constructor(api: 'gemini' | 'youtube' | 'parse', status: number, message: string, raw?: unknown) {
     super(message);
     this.name = 'SinsooApiError';
     this.api = api;
     this.status = status;
     this.raw = raw;
   }
+}
+
+export function normalizeGeminiTtsModel(raw?: string | null): string {
+  const cleaned = (raw || '').trim().toLowerCase();
+  if (cleaned === 'gemini-3.8-flash-lite-tts') return 'gemini-3.8-flash-lite-tts';
+  if (/^gemini-3\.[89]|^gemini-[4-9]/.test(cleaned) && /tts/.test(cleaned)) return cleaned;
+  return 'gemini-3.8-flash-tts';
 }
 
 export function loadSinsooSettings(): SinsooSettings {
@@ -244,9 +247,12 @@ export function loadSinsooSettings(): SinsooSettings {
     ) {
       merged.models = Array.from(new Set([...DEFAULT_SINSOO_SETTINGS.models, ...merged.models]));
     }
-    if (!merged.elevenLabsKey?.trim() && merged.ttsProvider === 'elevenlabs') {
-      merged.ttsProvider = 'gemini';
-    }
+    // Always normalize TTS models to supported Gemini 3.8+ TTS (removes shut-down 2.5/3.1 & legacy providers)
+    merged.ttsModel = normalizeGeminiTtsModel(merged.ttsModel);
+    const liveTtsModels = (Array.isArray(merged.ttsModels) ? merged.ttsModels : []).filter(
+      (m) => /^gemini-(3\.[89]|[4-9])/.test(m) && /tts/.test(m)
+    );
+    merged.ttsModels = Array.from(new Set([...DEFAULT_SINSOO_SETTINGS.ttsModels!, ...liveTtsModels]));
     return merged;
   } catch {
     return { ...DEFAULT_SINSOO_SETTINGS };
@@ -255,6 +261,7 @@ export function loadSinsooSettings(): SinsooSettings {
 
 export function saveSinsooSettings(next: Partial<SinsooSettings>): SinsooSettings {
   const merged = { ...loadSinsooSettings(), ...next };
+  merged.ttsModel = normalizeGeminiTtsModel(merged.ttsModel);
   try {
     localStorage.setItem(LS_SETTINGS, JSON.stringify(merged));
     window.dispatchEvent(new CustomEvent('autoshorts:sinsoo-settings-changed', { detail: merged }));
@@ -279,10 +286,6 @@ export function getActiveGeminiKey(): string {
 
 export function getActiveYoutubeKey(): string {
   return loadSinsooSettings().ytKey?.trim() || '';
-}
-
-export function getActiveElevenLabsKey(): string {
-  return loadSinsooSettings().elevenLabsKey?.trim() || '';
 }
 
 /* ───────── Error Classification (ported from gemini.js & api.js) ───────── */
@@ -344,15 +347,6 @@ export function explainSinsooError(err: unknown): string {
   if (!err) return '알 수 없는 오류가 발생했습니다.';
   if (err instanceof SinsooApiError) {
     if (err.aborted || err.daily) return err.message;
-    if (err.api === 'elevenlabs') {
-      if (err.status === 401 || /invalid_api_key|unauthorized/i.test(err.message)) {
-        return 'ElevenLabs API 키가 유효하지 않거나 만료되었습니다. .env 또는 API 설정의 ElevenLabs 키를 확인해 주세요.';
-      }
-      if (err.status === 402 || err.status === 429 || /quota_exceeded|character limit/i.test(err.message)) {
-        return 'ElevenLabs 구독 크레딧(글자 수 한도)이 부족하거나 요청이 너무 많습니다.';
-      }
-      return err.message || `ElevenLabs TTS 오류 (${err.status})`;
-    }
     if (err.api === 'youtube') {
       const m = err.message || '';
       if (err.status === 401) return m;
@@ -654,10 +648,11 @@ export async function listGeminiModels(apiKey?: string) {
   };
   const text = Array.from(new Set(rawText)).sort((a: any, b: any) => priorityScore(a) - priorityScore(b)) as string[];
 
-  const tts = all
+  const rawTts = all
     .map((m: any) => m.name)
-    .filter((n: string) => /tts/.test(n))
-    .sort((a: string, b: string) => (/^gemini-3/.test(a) ? 0 : 1) - (/^gemini-3/.test(b) ? 0 : 1));
+    .filter((n: string) => /tts/.test(n) && /^gemini-(3\.[89]|[4-9])/.test(n))
+    .sort((a: string, b: string) => (a === 'gemini-3.8-flash-tts' ? -1 : b === 'gemini-3.8-flash-tts' ? 1 : a.localeCompare(b)));
+  const tts = Array.from(new Set([...GEMINI_FALLBACK_CATALOG.tts, ...rawTts]));
   const imgPriority = (name: string) => {
     if (name === 'gemini-nano-banana-2.1') return 0;
     if (/^gemini-4/.test(name)) return 1;
@@ -1146,6 +1141,59 @@ function audioBlobFromBase64(b64: string, mime: string): Blob {
   return new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: mime || 'audio/mpeg' });
 }
 
+function extractClientInteractionAudio(j: any): { data: string; mimeType: string } | null {
+  if (j?.output_audio?.data) {
+    return {
+      data: j.output_audio.data,
+      mimeType: j.output_audio.mime_type || 'audio/wav',
+    };
+  }
+  const out = pickInteractionOutput(j || {});
+  const audioBlock = [...out.blocks].reverse().find((b: any) => b?.type === 'audio' && b?.data);
+  if (audioBlock) {
+    return {
+      data: audioBlock.data,
+      mimeType: audioBlock.mime_type || 'audio/wav',
+    };
+  }
+  return null;
+}
+
+async function synthesizeViaServerTtsProxy(opt: {
+  text: string;
+  voice: string;
+  style?: string;
+  model: string;
+  apiKey?: string;
+  signal?: AbortSignal;
+}): Promise<{ blob: Blob; model: string }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (opt.apiKey) headers['x-goog-api-key'] = opt.apiKey;
+  const res = await fetch('/api/tts', {
+    method: 'POST',
+    headers,
+    signal: withTimeout(opt.signal, 45000),
+    body: JSON.stringify({
+      text: opt.text,
+      voice_id: opt.voice,
+      model_id: opt.model,
+      style: opt.style ?? '',
+    }),
+  });
+  if (!res.ok) {
+    const errJson = await res.json().catch(() => null);
+    const msg = errJson?.error || `Google TTS 서버 응답 오류 (${res.status})`;
+    throw new SinsooApiError('gemini', res.status, String(msg), errJson);
+  }
+  const blob = await res.blob();
+  if (!blob.size) {
+    throw new SinsooApiError('gemini', 502, 'Google Gemini 3.8 TTS에서 빈 오디오가 반환되었습니다.');
+  }
+  const engineHeader = res.headers.get('X-TTS-Engine') || '';
+  const resolvedModel = engineHeader.replace(/^Google-/, '') || opt.model;
+  return { blob, model: resolvedModel };
+}
+
 export async function synthesizeGeminiTts(opt: {
   text: string;
   voice?: string;
@@ -1155,38 +1203,90 @@ export async function synthesizeGeminiTts(opt: {
   onNote?: (note: string) => void;
 }): Promise<{ blob: Blob; model: string }> {
   const settings = loadSinsooSettings();
-  const voice = opt.voice || settings.voice || 'Kore';
-  const style = opt.style ?? settings.ttsStyle ?? '';
+  const cleanText = (opt.text || '').trim();
+  if (!cleanText) {
+    throw new SinsooApiError('gemini', 400, '변환할 대사가 비어 있습니다.');
+  }
+
+  const voice = (opt.voice || settings.voice || 'Kore').trim();
+  const style = (opt.style ?? settings.ttsStyle ?? '').trim();
+  const preferredModel = normalizeGeminiTtsModel(opt.model || settings.ttsModel);
   const candidates = Array.from(
-    new Set([opt.model, settings.ttsModel, ...GEMINI_FALLBACK_CATALOG.tts].filter(Boolean))
+    new Set([preferredModel, ...GEMINI_FALLBACK_CATALOG.tts])
   ) as string[];
   const dailyMap = readTtsDaily();
   const models = candidates.filter((m) => !dailyMap[m] || dailyMap[m] <= Date.now());
   if (!models.length) {
-    const st = getTtsDailyStatus(opt.model);
-    const e = new SinsooApiError('gemini', 429, `오늘 무료 Gemini TTS 한도를 모두 사용했습니다. ${st?.wait || '몇 시간'} 뒤에 초기화됩니다.`);
+    const st = getTtsDailyStatus(preferredModel);
+    const e = new SinsooApiError(
+      'gemini',
+      429,
+      `오늘 Gemini TTS 한도를 모두 사용했습니다. ${st?.wait || '몇 시간'} 뒤에 초기화됩니다.`
+    );
     e.daily = true;
     throw e;
+  }
+
+  const browserKey = getActiveGeminiKey();
+
+  // If no personal browser Gemini key is set, use the server /api/tts endpoint (hosted GEMINI_API_KEY)
+  if (!browserKey) {
+    return synthesizeViaServerTtsProxy({
+      text: cleanText,
+      voice,
+      style,
+      model: models[0],
+      signal: opt.signal,
+    });
   }
 
   let lastErr: unknown;
   for (const model of models) {
     try {
-      const promptText = (style ? `${style}: ` : '') + opt.text;
       const body = {
-        contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+        model,
+        store: false,
+        input: [
+          {
+            type: 'user_input',
+            content: [
+              {
+                type: 'text',
+                text: cleanText,
+                ...(style
+                  ? {
+                      annotations: [
+                        {
+                          type: 'speech_metadata',
+                          style,
+                        },
+                      ],
+                    }
+                  : {}),
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [{ voice }],
         },
       };
-      const r = await generateContentRaw(model, body, { signal: opt.signal });
-      const inlinePart = r.parts.find((x: any) => x.inlineData);
-      if (!inlinePart?.inlineData?.data) {
-        throw new SinsooApiError('gemini', 200, '음성이 생성되지 않았습니다.', r.raw);
+
+      const j = await gFetch('/v1beta/interactions', {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal: withTimeout(opt.signal, 45000),
+        apiKey: browserKey,
+      });
+
+      const audio = extractClientInteractionAudio(j);
+      if (!audio?.data) {
+        throw new SinsooApiError('gemini', 200, '음성이 생성되지 않았습니다.', j);
       }
+
       return {
-        blob: audioBlobFromBase64(inlinePart.inlineData.data, inlinePart.inlineData.mimeType || 'audio/L16;rate=24000'),
+        blob: audioBlobFromBase64(audio.data, audio.mimeType || 'audio/wav'),
         model,
       };
     } catch (e0) {
@@ -1194,183 +1294,53 @@ export async function synthesizeGeminiTts(opt: {
       if (e.aborted) throw e;
       lastErr = e;
       const cat = classifyGeminiError(e.status || 0, `${e.message} ${JSON.stringify(e.raw || '')}`);
+      if (cat === 'network') {
+        // Fallback to same-origin /api/tts proxy if direct browser CORS/network fails
+        try {
+          return await synthesizeViaServerTtsProxy({
+            text: cleanText,
+            voice,
+            style,
+            model,
+            apiKey: browserKey,
+            signal: opt.signal,
+          });
+        } catch (proxyErr) {
+          lastErr = proxyErr;
+          throw proxyErr;
+        }
+      }
       if (cat === 'daily') {
         markTtsDailyLimit(model, `${e.message} ${JSON.stringify(e.raw || '')}`);
-        opt.onNote?.(`${model} 오늘 한도 도달 → 다른 TTS 모델 시도`);
+        opt.onNote?.(`${model} 오늘 한도 도달 → 다른 Gemini 3.8 TTS 모델 시도`);
         continue;
       }
       if (isModelUnusable(e) || e.status === 400) {
-        opt.onNote?.(`${model} 사용 불가 → 다음 모델 시도`);
+        opt.onNote?.(`${model} 사용 불가 → 다음 Gemini 3.8 TTS 모델 시도`);
         continue;
       }
       throw e;
     }
   }
-  const st = getTtsDailyStatus(opt.model);
+  const st = getTtsDailyStatus(preferredModel);
   if (st) {
-    const e = new SinsooApiError('gemini', 429, `오늘 무료 Gemini TTS 한도를 모두 사용했습니다. ${st.wait} 뒤에 초기화됩니다.`);
+    const e = new SinsooApiError(
+      'gemini',
+      429,
+      `오늘 Gemini TTS 한도를 모두 사용했습니다. ${st.wait} 뒤에 초기화됩니다.`
+    );
     e.daily = true;
     throw e;
   }
-  throw lastErr || new SinsooApiError('gemini', 404, '사용 가능한 Gemini TTS 모델이 없습니다.');
+  throw lastErr || new SinsooApiError('gemini', 404, '사용 가능한 Gemini 3.8 TTS 모델이 없습니다.');
 }
 
-export interface ElevenLabsTtsOptions {
-  text: string;
-  voiceId?: string;
-  modelId?: string;
-  stability?: number;
-  similarityBoost?: number;
-  style?: number;
-  speakerBoost?: boolean;
-  apiKey?: string;
-  signal?: AbortSignal;
-}
-
-export interface ElevenLabsTtsResult {
-  blob: Blob;
-  model: string;
-  voiceId: string;
-  engine: 'elevenlabs';
-  source: 'server' | 'direct';
-}
-
-export async function synthesizeElevenLabsTts(opt: ElevenLabsTtsOptions): Promise<ElevenLabsTtsResult> {
-  const settings = loadSinsooSettings();
-  const cleanText = (opt.text || '').trim();
-  if (!cleanText) {
-    throw new SinsooApiError('elevenlabs', 400, '변환할 대사가 비어 있습니다.');
-  }
-
-  const voiceId = (opt.voiceId || settings.elevenLabsVoiceId || 'JBFqnCBsd6RMkjVDRZzb').trim();
-  const modelId = (opt.modelId || settings.elevenLabsModel || 'eleven_v4').trim();
-  const stability = typeof opt.stability === 'number' ? opt.stability : 0.5;
-  const similarityBoost = typeof opt.similarityBoost === 'number' ? opt.similarityBoost : 0.75;
-  const style = typeof opt.style === 'number' ? opt.style : 0.15;
-  const useSpeakerBoost = opt.speakerBoost !== false;
-  const userKey = (opt.apiKey ?? settings.elevenLabsKey ?? '').trim();
-  const signal = withTimeout(opt.signal, 45000);
-
-  // 1) Try workspace/Vercel /api/tts proxy (supports Hosted server ELEVENLABS_API_KEY or client key)
-  let serverFallbackReason = '';
-  try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (userKey) headers['xi-api-key'] = userKey;
-    const res = await fetch('/api/tts', {
-      method: 'POST',
-      headers,
-      signal,
-      body: JSON.stringify({
-        text: cleanText,
-        voice_id: voiceId,
-        model_id: modelId,
-        stability,
-        similarity_boost: similarityBoost,
-        style,
-        use_speaker_boost: useSpeakerBoost,
-      }),
-    });
-    const engineHeader = res.headers.get('X-TTS-Engine') || '';
-    if (res.ok && engineHeader.startsWith('ElevenLabs-')) {
-      const blob = await res.blob();
-      if (blob.size > 0) {
-        return {
-          blob,
-          model: engineHeader.replace(/^ElevenLabs-/, '') || modelId,
-          voiceId,
-          engine: 'elevenlabs',
-          source: 'server',
-        };
-      }
-    }
-    if (res.ok && engineHeader === 'System-Fallback') {
-      serverFallbackReason = '입력한 ElevenLabs API 키가 거부되거나 한도 초과로 폴백되었습니다.';
-    } else if (!res.ok) {
-      serverFallbackReason = `서버 /api/tts 응답 오류 (${res.status})`;
-    }
-  } catch (err) {
-    const ab = abortError(err, signal);
-    if (ab) throw ab;
-    serverFallbackReason = '서버 /api/tts 엔드포인트에 연결할 수 없습니다.';
-  }
-
-  // 2) Direct browser call when personal xi-api-key override is supplied
-  if (userKey) {
-    try {
-      const elRes = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`,
-        {
-          method: 'POST',
-          headers: {
-            'xi-api-key': userKey,
-            'Content-Type': 'application/json',
-          },
-          signal,
-          body: JSON.stringify({
-            text: cleanText,
-            model_id: modelId,
-            voice_settings: {
-              stability,
-              similarity_boost: similarityBoost,
-              style,
-              use_speaker_boost: useSpeakerBoost,
-            },
-          }),
-        }
-      );
-      if (!elRes.ok) {
-        const rawErr = await elRes.json().catch(() => ({}));
-        const msg = rawErr?.detail?.message || rawErr?.detail?.status || rawErr?.message || `ElevenLabs HTTP ${elRes.status}`;
-        throw new SinsooApiError('elevenlabs', elRes.status, String(msg), rawErr);
-      }
-      const blob = await elRes.blob();
-      if (!blob.size) {
-        throw new SinsooApiError('elevenlabs', 502, 'ElevenLabs에서 빈 오디오가 반환되었습니다.');
-      }
-      return {
-        blob,
-        model: modelId,
-        voiceId,
-        engine: 'elevenlabs',
-        source: 'direct',
-      };
-    } catch (err) {
-      const ab = abortError(err, signal);
-      if (ab) throw ab;
-      if (err instanceof SinsooApiError) throw err;
-      throw new SinsooApiError('elevenlabs', 0, err instanceof Error ? err.message : 'ElevenLabs 직접 호출 실패');
-    }
-  }
-
-  throw new SinsooApiError(
-    'elevenlabs',
-    503,
-    serverFallbackReason || 'ElevenLabs 유료 TTS가 응답하지 않았습니다. API 설정에서 서버 연동 상태를 확인하거나 개인 키를 입력해 주세요.'
-  );
-}
-
-export async function testElevenLabsTts(opt?: { apiKey?: string; voiceId?: string; modelId?: string }) {
-  const res = await synthesizeElevenLabsTts({
-    text: '안녕하세요. 일레븐랩스 유료 음성이 정상 연동되었습니다.',
-    voiceId: opt?.voiceId,
-    modelId: opt?.modelId,
-    apiKey: opt?.apiKey,
-  });
-  return {
-    ok: true as const,
-    model: res.model,
-    source: res.source,
-    bytes: res.blob.size,
-    blob: res.blob,
-  };
-}
-
-export async function checkElevenLabsServerStatus(): Promise<{
+export async function checkGeminiTtsServerStatus(): Promise<{
   serverConfigured: boolean;
   hasUserKey: boolean;
   connected: boolean;
 }> {
-  const hasUserKey = Boolean(getActiveElevenLabsKey());
+  const hasUserKey = Boolean(getActiveGeminiKey());
   let serverConfigured = false;
   try {
     const res = await fetch('/api/tts?check=1', { signal: AbortSignal.timeout(4000) });
@@ -1596,7 +1566,9 @@ function splitEven(audio: Float32Array, sr: number, weights: number[]): Float32A
   return out;
 }
 
-// Single-request Batch TTS across multiple scene texts using <long pause> markers + DP pause alignment.
+// Batch TTS across multiple scene texts using Gemini 3.8 <short pause> markers + DP pause alignment.
+// Direct browser-key mode supports up to 480s / 60 scenes per call; server proxy mode caps each group
+// at 45s / 240 chars / 8 scenes to stay safely below Vercel's 4.5 MB Serverless response limit.
 export async function synthesizeGeminiTtsBatch(opt: {
   texts: string[];
   voice?: string;
@@ -1609,19 +1581,32 @@ export async function synthesizeGeminiTtsBatch(opt: {
 }): Promise<({ blob: Blob; dur: number; model: string } | null)[]> {
   const { texts, onPiece, onProgress } = opt;
   const out: ({ blob: Blob; dur: number; model: string } | null)[] = texts.map(() => null);
+  const usingDirectBrowserKey = Boolean(getActiveGeminiKey());
+  const maxGroupSec = usingDirectBrowserKey ? 480 : 45;
+  const maxGroupCount = usingDirectBrowserKey ? 60 : 8;
+  const maxGroupChars = usingDirectBrowserKey ? 4000 : 240;
+
   const groups: number[][] = [];
   let cur: number[] = [];
   let sec = 0;
+  let chars = 0;
   texts.forEach((t, i) => {
-    if (!t?.trim()) return;
-    const d = t.length / 5.5 + 1.4;
-    if (cur.length && (sec + d > 480 || cur.length >= 60)) {
+    const clean = (t || '').trim();
+    if (!clean) return;
+    const d = clean.length / 5.5 + 1.2;
+    const addedChars = clean.length + (cur.length ? 16 : 0);
+    if (
+      cur.length &&
+      (sec + d > maxGroupSec || cur.length >= maxGroupCount || chars + addedChars > maxGroupChars)
+    ) {
       groups.push(cur);
       cur = [];
       sec = 0;
+      chars = 0;
     }
     cur.push(i);
     sec += d;
+    chars += addedChars;
   });
   if (cur.length) groups.push(cur);
 
@@ -1629,7 +1614,7 @@ export async function synthesizeGeminiTtsBatch(opt: {
   for (const g of groups) {
     onProgress?.(done, groups.length);
     const r = await synthesizeGeminiTts({
-      text: g.map((i) => texts[i]).join('\n<long pause>\n'),
+      text: g.map((i) => texts[i].trim()).join('\n<short pause>\n'),
       voice: opt.voice,
       style: opt.style,
       model: opt.model,

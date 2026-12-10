@@ -187,7 +187,8 @@ export const SAMPLE_PROJECT: ShortsProject = {
   charCount: 395,
   createdAt: new Date().toISOString(),
   isSaved: true,
-  selectedVoiceId: 'JBFqnCBsd6RMkjVDRZzb', // George (ElevenLabs v4)
+  selectedVoiceId: 'Orus', // Google Gemini 3.8 Flash TTS
   voiceSpeedMultiplier: 1.05,
-  elevenLabsModel: 'eleven_v4',
+  ttsModel: 'gemini-3.8-flash-tts',
+  ttsStyle: '따뜻하고 묵직한 인간극장 다큐멘터리 내레이션, 자연스러운 호흡과 깊은 여운',
 };

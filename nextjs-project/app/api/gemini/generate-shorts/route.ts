@@ -12,6 +12,7 @@ const apiKey =
 const ai = new GoogleGenAI({
   apiKey: apiKey || '',
   httpOptions: {
+    apiVersion: 'v1beta',
     headers: {
       'User-Agent': 'aistudio-build',
     },
@@ -199,7 +200,7 @@ ${customKeyword ? `\n[★ 사용자 지정 핵심 키워드: "${customKeyword}"]
         ? ai
         : new GoogleGenAI({
             apiKey: runtimeKey,
-            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+            httpOptions: { apiVersion: 'v1beta', headers: { 'User-Agent': 'aistudio-build' } },
           });
     const candidateModels = ['gemini-4-neon', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
     for (const mod of candidateModels) {

@@ -62,7 +62,7 @@ const DEFAULT_ABOUT_CONTENT: AboutContent = {
     },
     {
       title: '③ 9:16 영상 제작 · 화면 자르기 · BGM/음성 분리',
-      desc: 'AI 성우(ElevenLabs/Gemini)와 자막 싱크를 자동 입히고, 유튜브 기본 음원 모드로 저작권 걱정 없이 내보냅니다. 참고 쇼츠/릴스 클립을 넣을 때는 화면 자르기(Crop)와 BGM·음성 분리도 바로 가능합니다.',
+      desc: 'AI 성우(Google Gemini 3.8 TTS)와 자막 싱크를 자동 입히고, 유튜브 기본 음원 모드로 저작권 걱정 없이 내보냅니다. 참고 쇼츠/릴스 클립을 넣을 때는 화면 자르기(Crop)와 BGM·음성 분리도 바로 가능합니다.',
     },
     {
       title: '④ 인스타 캐러셀 변환 & 협찬 단가표 생성',

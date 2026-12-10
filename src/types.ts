@@ -48,13 +48,6 @@ export interface YoutubeBreakoutMetric {
   measuredAt: string;
 }
 
-export interface ElevenLabsVoiceSettings {
-  stability: number; // 0.0 ~ 1.0 (기본 0.5)
-  similarityBoost: number; // 0.0 ~ 1.0 (기본 0.75)
-  style: number; // 0.0 ~ 1.0 (기본 0.15)
-  useSpeakerBoost: boolean; // 기본 true
-}
-
 export interface VoiceOption {
   id: string;
   name: string;
@@ -66,11 +59,12 @@ export interface VoiceOption {
   pitch: number;
   rate: number;
   sampleNarration: string;
-  provider?: 'elevenlabs' | 'fish_audio';
+  provider?: 'google';
   model?: string;
-  referenceId?: string;
-  voiceId?: string;
+  voiceId: string;
+  styleHint: string;
   tagline?: string;
+  isCurated?: boolean;
 }
 
 export type TargetPersona = 
@@ -312,10 +306,10 @@ export interface ShortsProject {
   updatedAt?: string; // 최종 수정 일시 (ISO 문자열)
   autoSavedAt?: string; // 임시 자동 저장 일시 (ISO 문자열)
   isSaved?: boolean;
-  selectedVoiceId?: string; // 선택된 내레이션 성우 ID
+  selectedVoiceId?: string; // 선택된 내레이션 성우 ID (Google Gemini 3.8 TTS 보이스명)
   voiceSpeedMultiplier?: number; // 성우 목소리 스피드 배속 (0.8x ~ 1.5x)
-  elevenLabsModel?: string; // 일레븐랩스 모델 (기본값: 'eleven_v4')
-  elevenLabsSettings?: ElevenLabsVoiceSettings; // 일레븐랩스 Stability, Similarity, Style 설정
+  ttsModel?: string; // Google Gemini 3.8 TTS 모델 (기본값: 'gemini-3.8-flash-tts')
+  ttsStyle?: string; // Google Gemini 3.8 TTS 자연어 연기 디렉팅 (speech_metadata.style)
   photoAspectRatio?: PhotoAspectRatio; // 동영상 제작 시 사진 프레이밍 비율
   backdropStyle?: BackdropStyle; // 사진 뒤 배경 스타일
   videoTone?: VideoMoodTone; // 영상 전체 분위기 톤 (Cinematic, Documentary, Fast-paced, Minimal)

@@ -12,8 +12,7 @@ import {
   Loader2,
   ExternalLink,
   RefreshCw,
-  Crown,
-  Lock,
+  Sparkles,
 } from 'lucide-react';
 import {
   SinsooSettings,
@@ -22,16 +21,13 @@ import {
   listGeminiModels,
   genGeminiText,
   synthesizeGeminiTts,
-  synthesizeElevenLabsTts,
-  testElevenLabsTts,
-  checkElevenLabsServerStatus,
+  checkGeminiTtsServerStatus,
   listGeminiVoices,
   yFetch,
   explainSinsooError,
   GEMINI_FALLBACK_CATALOG,
-  ELEVENLABS_MODELS,
+  GEMINI_TTS_MODELS,
 } from '../services/sinsooApi';
-import { VOICE_OPTIONS } from '../data/voices';
 
 interface ApiSettingsModalProps {
   isOpen: boolean;
@@ -48,7 +44,6 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   const [form, setForm] = useState<SinsooSettings>(() => loadSinsooSettings());
   const [showGemini, setShowGemini] = useState(false);
   const [showYt, setShowYt] = useState(false);
-  const [showEleven, setShowEleven] = useState(false);
 
   const [testingGemini, setTestingGemini] = useState(false);
   const [geminiStatus, setGeminiStatus] = useState<{ ok?: boolean; text: string } | null>(null);
@@ -56,25 +51,20 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
   const [testingYt, setTestingYt] = useState(false);
   const [ytStatus, setYtStatus] = useState<{ ok?: boolean; text: string } | null>(null);
 
-  const [testingEleven, setTestingEleven] = useState(false);
-  const [elevenStatus, setElevenStatus] = useState<{ ok?: boolean; text: string } | null>(null);
-  const [elevenServerConnected, setElevenServerConnected] = useState(false);
+  const [serverGeminiTtsConnected, setServerGeminiTtsConnected] = useState(false);
 
   const [testingVoice, setTestingVoice] = useState(false);
-  const [testingElevenVoice, setTestingElevenVoice] = useState(false);
   const [voiceNote, setVoiceNote] = useState<string>('');
-  const [elevenVoiceNote, setElevenVoiceNote] = useState<string>('');
   const [saveToast, setSaveToast] = useState<string>('');
 
   const voices = listGeminiVoices();
-  const hasElevenUserKey = Boolean(form.elevenLabsKey?.trim());
-  const hasElevenConnected = Boolean(hasElevenUserKey || elevenServerConnected || elevenStatus?.ok === true);
+  const hasGeminiConnected = Boolean(form.geminiKey?.trim() || serverGeminiTtsConnected);
 
   useEffect(() => {
     if (!isOpen) return;
     let alive = true;
-    checkElevenLabsServerStatus().then((st) => {
-      if (alive) setElevenServerConnected(st.serverConfigured);
+    checkGeminiTtsServerStatus().then((st) => {
+      if (alive) setServerGeminiTtsConnected(st.serverConfigured);
     });
     return () => {
       alive = false;
@@ -94,13 +84,14 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       ...form,
       geminiKey: form.geminiKey.trim(),
       ytKey: form.ytKey.trim(),
-      elevenLabsKey: (form.elevenLabsKey || '').trim(),
     };
     persist(cleaned);
     setSaveToast(
       cleaned.geminiKey
         ? '설정이 브라우저(localStorage)에 안전하게 저장되었습니다.'
-        : '저장 완료 (Gemini 키를 입력하면 AI 분석/TTS 기능이 활성화됩니다.)'
+        : serverGeminiTtsConnected
+          ? '설정이 저장되었습니다. (서버 Gemini 키가 연결되어 TTS 테스트·렌더링을 바로 사용할 수 있습니다.)'
+          : '저장 완료 (Gemini 키를 입력하면 AI 분석 및 Gemini 3.8 TTS 기능이 활성화됩니다.)'
     );
     setTimeout(() => setSaveToast(''), 3000);
   };
@@ -203,15 +194,15 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
 
   const handleVoicePreview = async () => {
     persist(form);
-    if (!form.geminiKey.trim()) {
+    if (!form.geminiKey.trim() && !serverGeminiTtsConnected) {
       setVoiceNote('미리듣기를 생성하려면 먼저 Gemini API 키를 입력해 주세요.');
       return;
     }
     setTestingVoice(true);
-    setVoiceNote('선택한 음색으로 샘플 내레이션 합성 중…');
+    setVoiceNote('Google Gemini 3.8 TTS로 샘플 내레이션 합성 중…');
     try {
       const res = await synthesizeGeminiTts({
-        text: '안녕하세요, 신수 스튜디오 AI 보이스 테스트입니다. 시청자의 시선을 3초 만에 사로잡아 보세요.',
+        text: '안녕하세요, 구글 제미나이 3.8 AI 보이스 테스트입니다. 시청자의 시선을 3초 만에 사로잡아 보세요.',
         voice: form.voice,
         style: form.ttsStyle,
         model: form.ttsModel,
@@ -220,61 +211,11 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
       const audio = new Audio(url);
       audio.onended = () => URL.revokeObjectURL(url);
       await audio.play();
-      setVoiceNote(`재생 완료 (${form.voice} · ${res.model})`);
+      setVoiceNote(`재생 완료 ✓ (${form.voice} · ${res.model})`);
     } catch (err) {
       setVoiceNote(explainSinsooError(err));
     } finally {
       setTestingVoice(false);
-    }
-  };
-
-  const handleTestElevenLabs = async () => {
-    const cleanKey = (form.elevenLabsKey || '').trim();
-    persist({ ...form, elevenLabsKey: cleanKey });
-    if (!cleanKey) {
-      setElevenStatus({ ok: false, text: 'ElevenLabs API 키(sk_...)를 먼저 입력하세요.' });
-      return;
-    }
-    setTestingEleven(true);
-    setElevenStatus({ text: 'ElevenLabs API 키 확인 및 샘플 음성 생성 중…' });
-    try {
-      const res = await testElevenLabsTts({
-        apiKey: cleanKey,
-        voiceId: form.elevenLabsVoiceId,
-        modelId: form.elevenLabsModel,
-      });
-      setElevenStatus({
-        ok: true,
-        text: `연동 성공 ✓ (${res.model} · ${(res.bytes / 1024).toFixed(1)}KB). TTS 모델 & 16인 성우가 오픈되었습니다.`,
-      });
-    } catch (err) {
-      setElevenStatus({ ok: false, text: explainSinsooError(err) });
-    } finally {
-      setTestingEleven(false);
-    }
-  };
-
-  const handleElevenVoicePreview = async () => {
-    persist(form);
-    setTestingElevenVoice(true);
-    setElevenVoiceNote('일레븐랩스 유료 엔진으로 샘플 음성 생성 중…');
-    try {
-      const res = await synthesizeElevenLabsTts({
-        text: '안녕하세요. 일레븐랩스 유료 성우 보이스 테스트입니다. 3초 만에 시선을 사로잡는 도입부를 만들어 보세요.',
-        voiceId: form.elevenLabsVoiceId,
-        modelId: form.elevenLabsModel,
-        apiKey: form.elevenLabsKey?.trim() || undefined,
-      });
-      const url = URL.createObjectURL(res.blob);
-      const audio = new Audio(url);
-      audio.onended = () => URL.revokeObjectURL(url);
-      await audio.play();
-      const vName = VOICE_OPTIONS.find((v) => v.id === form.elevenLabsVoiceId)?.name || form.elevenLabsVoiceId;
-      setElevenVoiceNote(`재생 완료 ✓ (${vName} · ${res.model})`);
-    } catch (err) {
-      setElevenVoiceNote(explainSinsooError(err));
-    } finally {
-      setTestingElevenVoice(false);
     }
   };
 
@@ -327,7 +268,7 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
               }`}
             >
               <Volume2 className="w-3.5 h-3.5 text-indigo-600" />
-              <span>음성 (ElevenLabs · Gemini) · 출력 기본값</span>
+              <span>음성 (Google Gemini 3.8 TTS) · 출력 기본값</span>
             </button>
             <button
               type="button"
@@ -436,47 +377,17 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="block text-xs font-medium text-[#37352F]">
-                      TTS 모델 {hasElevenConnected && <span className="text-[10px] text-amber-600">(ElevenLabs 선택 가능)</span>}
+                      Gemini 3.8 TTS 모델
                       <select
-                        value={
-                          hasElevenConnected && (form.ttsProvider || 'elevenlabs') === 'elevenlabs'
-                            ? `elevenlabs:${form.elevenLabsModel || 'eleven_v4'}`
-                            : form.ttsModel
-                        }
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (v.startsWith('elevenlabs:')) {
-                            setForm({
-                              ...form,
-                              ttsProvider: 'elevenlabs',
-                              elevenLabsModel: v.replace(/^elevenlabs:/, ''),
-                            });
-                          } else {
-                            setForm({
-                              ...form,
-                              ttsProvider: 'gemini',
-                              ttsModel: v,
-                            });
-                          }
-                        }}
-                        className="mt-1 w-full px-2 py-1.5 rounded-lg border border-[#E3E2DE] bg-white text-xs"
+                        value={form.ttsModel || 'gemini-3.8-flash-tts'}
+                        onChange={(e) => setForm({ ...form, ttsModel: e.target.value })}
+                        className="mt-1 w-full px-2.5 py-1.5 rounded-lg border border-[#E3E2DE] bg-white text-xs"
                       >
-                        {hasElevenConnected && (
-                          <optgroup label="👑 ElevenLabs 유료 TTS (API 키 연결됨)">
-                            {ELEVENLABS_MODELS.map((m) => (
-                              <option key={`elevenlabs:${m.id}`} value={`elevenlabs:${m.id}`}>
-                                👑 ElevenLabs · {m.label}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        <optgroup label="✨ Gemini TTS (30종)">
-                          {Array.from(new Set([form.ttsModel, ...(form.ttsModels || []), ...GEMINI_FALLBACK_CATALOG.tts])).map((m) => (
-                            <option key={m} value={m}>
-                              {m}
-                            </option>
-                          ))}
-                        </optgroup>
+                        {Array.from(new Set([...GEMINI_FALLBACK_CATALOG.tts, ...(form.ttsModels || []), form.ttsModel])).filter(Boolean).map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
                       </select>
                     </label>
                     <label className="block text-xs font-medium text-[#37352F]">
@@ -587,256 +498,88 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
                   </div>
                 </div>
               </div>
-
-              {/* ElevenLabs Paid Subscription Card (Full Width) */}
-              <div className="md:col-span-2 bg-white p-4 rounded-xl border border-[#E9E9E7] space-y-3">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <h3 className="text-sm font-bold text-[#191919] flex items-center gap-1.5">
-                    <Crown className="w-4 h-4 text-amber-500" />
-                    ElevenLabs API 키
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#F1F1EF] text-[#787774] border border-[#E3E2DE]">
-                      선택 (유료 성우)
-                    </span>
-                  </h3>
-                  <a
-                    href="https://elevenlabs.io/app/settings/api-keys"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[11px] text-indigo-600 hover:underline flex items-center gap-0.5"
-                  >
-                    ElevenLabs 키 발급 <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-                <p className="text-xs text-[#787774] leading-relaxed">
-                  본인의 ElevenLabs API 키를 연결하면 <b>TTS 모델</b> 선택과 <b>ElevenLabs 유료 16인 성우</b>가 활성화됩니다. 입력한 키는 서버에 저장되지 않고 현재 브라우저에만 보관됩니다.
-                </p>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
-                  <div className="md:col-span-2">
-                    <span className="block text-[11px] font-medium text-[#787774] mb-1">
-                      ElevenLabs API 키 입력 (sk_...)
-                    </span>
-                    <div className="flex items-center gap-1.5 bg-[#FBFBFA] border border-[#E3E2DE] rounded-xl px-3 py-2 focus-within:border-[#37352F]">
-                      <input
-                        type={showEleven ? 'text' : 'password'}
-                        value={form.elevenLabsKey || ''}
-                        onChange={(e) => setForm({ ...form, elevenLabsKey: e.target.value })}
-                        placeholder="sk_... 키 입력 (입력 시 ElevenLabs TTS 모델 · 16인 성우 오픈)"
-                        autoComplete="off"
-                        className="w-full bg-transparent text-xs outline-none text-[#191919]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowEleven((v) => !v)}
-                        className="text-[#9B9A97] hover:text-[#37352F] cursor-pointer"
-                      >
-                        {showEleven ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <label className="block text-xs font-medium text-[#37352F]">
-                    ElevenLabs 모델
-                    <select
-                      value={form.elevenLabsModel || 'eleven_v4'}
-                      onChange={(e) => setForm({ ...form, elevenLabsModel: e.target.value })}
-                      className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
-                    >
-                      {ELEVENLABS_MODELS.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={handleTestElevenLabs}
-                    disabled={testingEleven}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition cursor-pointer disabled:opacity-60"
-                  >
-                    {testingEleven ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5" />}
-                    <span>ElevenLabs 유료 연동 테스트</span>
-                  </button>
-                  {elevenStatus && (
-                    <span
-                      className={`text-xs px-2.5 py-1 rounded-lg border ${
-                        elevenStatus.ok === true
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                          : elevenStatus.ok === false
-                          ? 'bg-rose-50 border-rose-200 text-rose-800'
-                          : 'bg-[#F7F6F3] border-[#E3E2DE] text-[#37352F]'
-                      }`}
-                    >
-                      {elevenStatus.text}
-                    </span>
-                  )}
-                </div>
-              </div>
             </div>
           )}
 
           {tab === 'voice' && (
             <div className="space-y-4">
-              {/* Unified TTS Engine & Voice Config Card (ElevenLabs + Gemini) */}
+              {/* Google Gemini 3.8 TTS Config Card */}
               <div className="bg-white p-4 rounded-xl border border-[#E9E9E7] space-y-3">
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-[#191919] flex items-center gap-1.5 flex-wrap">
-                      <Crown className="w-4 h-4 text-amber-500" />
-                      <span>기본 AI 음성(TTS) 엔진 · 성우 설정 (ElevenLabs · Gemini)</span>
-                      {hasElevenConnected ? (
+                      <Sparkles className="w-4 h-4 text-indigo-600" />
+                      <span>Google Gemini 3.8 TTS 기본 성우 · 연기 디렉팅 설정</span>
+                      {hasGeminiConnected ? (
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
-                          ✓ {hasElevenUserKey ? 'ElevenLabs 개인 키 연결됨' : 'ElevenLabs 연결됨'}
+                          ✓ {form.geminiKey?.trim() ? 'Gemini 개인 키 연결됨' : '서버 Gemini 키 연결됨'}
                         </span>
                       ) : (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#F1F1EF] text-[#787774] border border-[#E3E2DE] font-semibold inline-flex items-center gap-1">
-                          <Lock className="w-2.5 h-2.5" />
-                          ElevenLabs 키 미연결
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#F1F1EF] text-[#787774] border border-[#E3E2DE] font-semibold">
+                          Gemini 키 필요
                         </span>
                       )}
                     </h3>
                     <p className="text-xs text-[#787774] mt-0.5">
-                      기존 영상 재가공(3~5초 도입 내레이션) 및 씬별 AI 음성 합성에 우선 사용할 엔진과 성우를 선택하세요.
+                      별도 외부 유료 성우 키 없이 <b>Gemini API 키 하나</b>로 대본·재가공 도입·쇼츠 렌더링 음성(30종 성우)을 모두 생성합니다.
                     </p>
-                  </div>
-                  <div className="inline-flex bg-[#F1F1EF] p-0.5 rounded-xl border border-[#E3E2DE] text-xs gap-1">
-                    <button
-                      type="button"
-                      disabled={!hasElevenConnected}
-                      onClick={() => setForm({ ...form, ttsProvider: 'elevenlabs' })}
-                      className={`px-3 py-1 rounded-lg font-medium transition ${
-                        !hasElevenConnected
-                          ? 'opacity-50 cursor-not-allowed text-[#9B9A97]'
-                          : (form.ttsProvider || 'gemini') === 'elevenlabs'
-                          ? 'bg-white text-[#191919] shadow-2xs font-semibold cursor-pointer'
-                          : 'text-[#787774] cursor-pointer'
-                      }`}
-                    >
-                      {hasElevenConnected ? '👑 ElevenLabs (유료 16인)' : '🔒 ElevenLabs (키 필요)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setForm({ ...form, ttsProvider: 'gemini' })}
-                      className={`px-3 py-1 rounded-lg font-medium transition cursor-pointer ${
-                        !hasElevenConnected || form.ttsProvider === 'gemini'
-                          ? 'bg-white text-[#191919] shadow-2xs font-semibold'
-                          : 'text-[#787774]'
-                      }`}
-                    >
-                      ✨ Gemini TTS (30종)
-                    </button>
                   </div>
                 </div>
 
-                {!hasElevenConnected && (
-                  <div className="p-3 rounded-xl bg-[#FBFBFA] border border-[#E3E2DE] flex items-center justify-between gap-3 flex-wrap">
-                    <div className="text-xs text-[#787774] flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-                      <span>
-                        ElevenLabs 유료 16인 성우는 <b>API 키 · 모델</b> 탭에서 본인의 ElevenLabs API 키(sk_...)를 연결해야 오픈됩니다.
-                      </span>
-                    </div>
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="block text-xs font-medium text-[#37352F]">
+                      Gemini 3.8 TTS 모델
+                      <select
+                        value={form.ttsModel || 'gemini-3.8-flash-tts'}
+                        onChange={(e) => setForm({ ...form, ttsModel: e.target.value })}
+                        className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
+                      >
+                        {GEMINI_TTS_MODELS.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-[#37352F]">
+                      Gemini 성우 음색 (한국어 지원 30종)
+                      <select
+                        value={form.voice}
+                        onChange={(e) => setForm({ ...form, voice: e.target.value })}
+                        className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
+                      >
+                        {voices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-[#37352F]">
+                      기본 말투 / 연기 지시 (Style)
+                      <input
+                        type="text"
+                        value={form.ttsStyle}
+                        onChange={(e) => setForm({ ...form, ttsStyle: e.target.value })}
+                        placeholder="예: 차분하고 또렷한 다큐멘터리 내레이션"
+                        className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-3 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => setTab('keys')}
-                      className="px-3 py-1.5 rounded-lg bg-[#23272A] text-white text-xs font-semibold hover:bg-black cursor-pointer shrink-0"
+                      onClick={handleVoicePreview}
+                      disabled={testingVoice}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F1F1EF] hover:bg-[#E9E9E7] text-[#191919] border border-[#E3E2DE] text-xs font-semibold transition cursor-pointer"
                     >
-                      API 키 연결하러 가기 →
+                      {testingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5 text-indigo-600" />}
+                      <span>Google Gemini 3.8 음성 테스트 재생</span>
                     </button>
+                    {voiceNote && <span className="text-xs text-[#787774]">{voiceNote}</span>}
                   </div>
-                )}
-
-                {hasElevenConnected && (form.ttsProvider || 'gemini') === 'elevenlabs' ? (
-                  <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block text-xs font-medium text-[#37352F]">
-                        ElevenLabs 기본 성우 (16인)
-                        <select
-                          value={form.elevenLabsVoiceId || VOICE_OPTIONS[0].id}
-                          onChange={(e) => setForm({ ...form, elevenLabsVoiceId: e.target.value })}
-                          className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
-                        >
-                          {VOICE_OPTIONS.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.name} · {v.role} ({v.tone})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="block text-xs font-medium text-[#37352F]">
-                        ElevenLabs 기본 모델
-                        <select
-                          value={form.elevenLabsModel || 'eleven_v4'}
-                          onChange={(e) => setForm({ ...form, elevenLabsModel: e.target.value })}
-                          className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
-                        >
-                          {ELEVENLABS_MODELS.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={handleElevenVoicePreview}
-                        disabled={testingElevenVoice}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-semibold transition cursor-pointer"
-                      >
-                        {testingElevenVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5 text-amber-600" />}
-                        <span>ElevenLabs 성우 테스트 재생</span>
-                      </button>
-                      {elevenVoiceNote && <span className="text-xs text-[#787774]">{elevenVoiceNote}</span>}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block text-xs font-medium text-[#37352F]">
-                        Gemini 성우 음색 (한국어 지원 30종)
-                        <select
-                          value={form.voice}
-                          onChange={(e) => setForm({ ...form, voice: e.target.value })}
-                          className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
-                        >
-                          {voices.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="block text-xs font-medium text-[#37352F]">
-                        말투 / 연기 지시 (Style)
-                        <input
-                          type="text"
-                          value={form.ttsStyle}
-                          onChange={(e) => setForm({ ...form, ttsStyle: e.target.value })}
-                          placeholder="예: 차분하고 또렷한 다큐멘터리 내레이션"
-                          className="mt-1 w-full px-2.5 py-2 rounded-lg border border-[#E3E2DE] bg-white text-xs"
-                        />
-                      </label>
-                    </div>
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={handleVoicePreview}
-                        disabled={testingVoice}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F1F1EF] hover:bg-[#E9E9E7] text-[#191919] border border-[#E3E2DE] text-xs font-semibold transition cursor-pointer"
-                      >
-                        {testingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Volume2 className="w-3.5 h-3.5 text-indigo-600" />}
-                        <span>Gemini 음성 테스트 재생</span>
-                      </button>
-                      {voiceNote && <span className="text-xs text-[#787774]">{voiceNote}</span>}
-                    </div>
-                  </div>
-                )}
+                </div>
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-[#E9E9E7] space-y-3">
@@ -940,9 +683,9 @@ export const ApiSettingsModal: React.FC<ApiSettingsModalProps> = ({
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-[#E9E9E7] space-y-2">
-                <h3 className="text-sm font-bold text-[#191919]">2. AI 음성 엔진 안내 (ElevenLabs 유료 16인 & Gemini 30종)</h3>
+                <h3 className="text-sm font-bold text-[#191919]">2. AI 음성 엔진 안내 (Google Gemini 3.8 TTS 30종)</h3>
                 <p className="text-[#55534E]">
-                  <b>ElevenLabs 키</b>를 연결하면 유료 16인 성우(<code>eleven_v4</code> 등)로 MP3 고음질 내레이션을 무제한 생성할 수 있고, 무료 <b>Gemini 30종 배치 TTS</b>는 여러 장면 대본을 <code>&lt;long pause&gt;</code> 마커로 묶어 단 1회 호출로 분할 생성해 일일 한도를 절약합니다.
+                  <b>Gemini API 키 하나</b>로 최신 <code>gemini-3.8-flash-tts</code>(고품질 다큐·감성) 및 <code>gemini-3.8-flash-lite-tts</code>(초고속 경량) 엔진과 공식 성우 30종을 바로 사용할 수 있습니다. 자연어 연기 디렉팅(<code>speech_metadata</code>)으로 감정·톤을 섬세하게 조절하며, <b>배치 TTS</b>는 여러 장면 대본을 <code>&lt;short pause&gt;</code>로 묶어 한 번에 합성·자동 분할해 API 한도를 절약합니다.
                 </p>
               </div>
 

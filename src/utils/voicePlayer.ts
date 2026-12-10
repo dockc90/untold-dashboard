@@ -1,9 +1,10 @@
 import { VoiceOption } from '../types';
+import { getActiveGeminiKey } from '../services/sinsooApi';
 
 /**
- * High-fidelity voice preview player with ElevenLabs v4
- * Real-time synthesis and playback with ElevenLabs REST API
- * Memory Cache: In-memory AudioBuffer cache for zero-latency instant switching between voices.
+ * High-fidelity voice preview player powered by Google Gemini 3.8 TTS.
+ * Synthesizes 24 kHz WAV via `/api/tts` (using user's Gemini key header or hosted server GEMINI_API_KEY)
+ * with in-memory AudioBuffer caching for zero-latency instant switching between voices.
  */
 
 let activeAudioContext: AudioContext | null = null;
@@ -22,7 +23,7 @@ export const stopAllVoicePreviews = () => {
     try {
       activeSourceNode.stop();
       activeSourceNode.disconnect();
-    } catch (e) {}
+    } catch {}
     activeSourceNode = null;
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -33,10 +34,7 @@ export const stopAllVoicePreviews = () => {
 export interface VoicePreviewOptions {
   speedMultiplier?: number;
   modelId?: string;
-  stability?: number;
-  similarityBoost?: number;
-  style?: number;
-  useSpeakerBoost?: boolean;
+  style?: string;
 }
 
 export const playDistinctVoicePreview = async (
@@ -54,7 +52,7 @@ export const playDistinctVoicePreview = async (
       try {
         activeSourceNode.stop();
         activeSourceNode.disconnect();
-      } catch (e) {}
+      } catch {}
       activeSourceNode = null;
     }
     if (activeStopCallback === stopFn) {
@@ -72,16 +70,13 @@ export const playDistinctVoicePreview = async (
   const options: VoicePreviewOptions =
     typeof optionsOrSpeed === 'number'
       ? { speedMultiplier: optionsOrSpeed }
-      : (optionsOrSpeed || {});
+      : optionsOrSpeed || {};
 
   const speedMultiplier = options.speedMultiplier || 1.0;
-  const modelId = options.modelId || 'eleven_v4';
-  const stability = options.stability ?? 0.5;
-  const similarityBoost = options.similarityBoost ?? 0.75;
-  const style = options.style ?? 0.15;
-  const useSpeakerBoost = options.useSpeakerBoost !== false;
+  const modelId = options.modelId || voice.model || 'gemini-3.8-flash-tts';
+  const style = (options.style ?? voice.styleHint ?? '').trim();
 
-  // Priority 1: High-Fidelity Web Audio API with ElevenLabs
+  // Priority 1: High-Fidelity Web Audio API with Google Gemini 3.8 TTS
   try {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     if (AudioContextClass) {
@@ -93,23 +88,27 @@ export const playDistinctVoicePreview = async (
       }
 
       const text = voice.sampleNarration.trim();
-      const cacheKey = `${voice.id}_${modelId}_${stability}_${similarityBoost}_${style}_${text}`;
+      const voiceId = voice.voiceId || voice.id;
+      const cacheKey = `${voiceId}_${modelId}_${style}_${text}`;
       let audioBuffer = audioBufferCache.get(cacheKey);
 
       if (!audioBuffer) {
-        const query = new URLSearchParams({
-          text,
-          voice_id: voice.id,
-          model_id: modelId,
-          stability: stability.toString(),
-          similarity_boost: similarityBoost.toString(),
-          style: style.toString(),
-          use_speaker_boost: useSpeakerBoost ? 'true' : 'false',
-        });
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const userKey = getActiveGeminiKey();
+        if (userKey) headers['x-goog-api-key'] = userKey;
 
-        const res = await fetch(`/api/tts?${query.toString()}`);
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            text,
+            voice_id: voiceId,
+            model_id: modelId,
+            style,
+          }),
+        });
         if (!res.ok || isCancelled) {
-          throw new Error('TTS fetch failed');
+          throw new Error(`Google TTS preview failed (${res.status})`);
         }
         const arrayBuf = await res.arrayBuffer();
         if (isCancelled) return stopFn;
@@ -161,7 +160,7 @@ export const playDistinctVoicePreview = async (
       return stopFn;
     }
   } catch (err) {
-    console.warn('Web Audio ElevenLabs preview failed, using speech synthesis fallback:', err);
+    console.warn('Web Audio Google Gemini TTS preview failed, using speech synthesis fallback:', err);
   }
 
   // Fallback: Browser Web Speech API
@@ -189,7 +188,7 @@ export const playDistinctVoicePreview = async (
 
       window.speechSynthesis.speak(utterance);
       return stopFn;
-    } catch (e) {
+    } catch {
       onEnd?.();
       return () => {};
     }

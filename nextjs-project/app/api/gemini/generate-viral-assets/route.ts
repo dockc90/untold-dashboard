@@ -6,6 +6,7 @@ const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || 
 const ai = new GoogleGenAI({
   apiKey: apiKey || '',
   httpOptions: {
+    apiVersion: 'v1beta',
     headers: {
       'User-Agent': 'aistudio-build',
     },

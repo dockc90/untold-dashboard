@@ -9,6 +9,13 @@ import { createClient } from '@supabase/supabase-js';
 import { collectLiveTrendSignals, buildSignalFallbackFigures } from './nextjs-project/lib/liveTrendsSignals.ts';
 import { applyToneToShortsPayload, getSpeechTonePromptDirective } from './nextjs-project/lib/speechTone.ts';
 import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  GEMINI_TTS_MODELS,
+  GoogleTtsError,
+  clampServerTtsText,
+  synthesizeGoogleServerTts,
+} from './nextjs-project/lib/googleTts.ts';
+import {
   buildDailyMorningIssue,
   getNewsletterStatus,
   isValidEmail,
@@ -94,6 +101,7 @@ app.get('/api/health', async (_req, res) => {
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
+    apiVersion: 'v1beta',
     headers: {
       'User-Agent': 'aistudio-build',
     },
@@ -1251,123 +1259,84 @@ app.post('/api/gemini/generate-viral-assets', async (req, res) => {
   }
 });
 
-// Voice ID aliases for backwards compatibility
-const VOICE_ALIAS_MAP: Record<string, string> = {
-  'voice-1': 'JBFqnCBsd6RMkjVDRZzb', // George (Default Warm Storyteller)
-  'voice-2': 'TX3LPaxmHKxFdv7VOQHJ', // Liam (Fast-paced Social Media)
-  'voice-3': 'cgSgspJ2msm6clMCkdW9', // Jessica (Warm & Playful)
-  'voice-4': 'CwhRBWXzGAHq8TQ4Fs17', // Roger (Casual)
-  'voice-5': 'Xb7hH8MSUJpSbSDYk0k2', // Alice (Educator)
-  'voice-6': 'pNInz6obpgDQGcFmaJgB', // Adam (Dominant / Cinematic)
-  'voice-7': 'hpp4J3VqNfWAUOO0d1Us', // Bella (Professional)
-  'voice-8': 'cjVigY5qzO86Huf0OWal', // Eric (Smooth / Business)
-  'voice-9': 'pFZP5JQG7iQjIQuC4Bku', // Lily (Velvety Actress)
-  'voice-10': 'N2lVS1w4EtoT3dr4eOWO', // Callum (Husky / Mystery)
-  'voice-11': 'FGY2WhTYpPnrIDTdsKH5', // Laura (Enthusiast)
-  'voice-12': 'IKne3meq5aSn9XLyUdCD', // Charlie (Confident / Sports)
-  'voice-13': 'nPczCjzI2devNBz1zQrb', // Brian (Deep / Documentary)
-  'voice-14': 'EXAVITQu4vr4xnSDxMaL', // Sarah (Mature / Reassuring)
-  'voice-15': 'onwK4e9ZLuTAKqWW03F9', // Daniel (Steady Broadcaster)
-};
-
-function resolveVoiceId(rawId: string | null | undefined): string {
-  if (!rawId) return 'JBFqnCBsd6RMkjVDRZzb'; // Default George
-  return VOICE_ALIAS_MAP[rawId] || rawId;
-}
-
-// Endpoint: ElevenLabs v4 High-Quality Korean TTS streamer for video rendering & voice preview
+// Endpoint: Google Gemini 3.8 TTS streamer for video rendering & voice preview
 app.all('/api/tts', async (req, res) => {
   try {
+    const headerKey =
+      typeof req.headers['x-goog-api-key'] === 'string'
+        ? req.headers['x-goog-api-key'].trim()
+        : '';
+
     if (req.method === 'GET' && req.query.check === '1') {
       return res.json({
-        configured: Boolean(req.headers['xi-api-key']),
+        configured: Boolean(headerKey || process.env.GEMINI_API_KEY?.trim()),
+        provider: 'google',
+        defaultModel: DEFAULT_GEMINI_TTS_MODEL,
+        models: [...GEMINI_TTS_MODELS],
       });
     }
-    const rawText = (req.method === 'POST' ? req.body?.text : req.query.text) || '';
-    const cleanText = (rawText as string).trim().slice(0, 1000);
-    const rawVoiceId = (req.method === 'POST' ? (req.body?.voice_id || req.body?.reference_id) : (req.query.voice_id || req.query.reference_id)) as string;
-    const voiceId = resolveVoiceId(rawVoiceId);
-    const modelId = ((req.method === 'POST' ? req.body?.model_id : req.query.model_id) as string) || 'eleven_v4'; // 'eleven_v4' as default!
-    const stability = parseFloat((req.method === 'POST' ? req.body?.stability : req.query.stability) ?? 0.5);
-    const similarityBoost = parseFloat((req.method === 'POST' ? req.body?.similarity_boost : req.query.similarity_boost) ?? 0.75);
-    const style = parseFloat((req.method === 'POST' ? req.body?.style : req.query.style) ?? 0.15);
-    const useSpeakerBoost = (req.method === 'POST' ? req.body?.use_speaker_boost : req.query.use_speaker_boost) !== false && (req.method === 'POST' ? req.body?.use_speaker_boost : req.query.use_speaker_boost) !== 'false';
-    const withTimestamps = (req.method === 'POST' ? req.body?.with_timestamps : req.query.with_timestamps) === true || (req.query.with_timestamps === 'true');
+
+    const isPost = req.method === 'POST';
+    const rawWithTimestamps = isPost ? req.body?.with_timestamps : req.query.with_timestamps;
+    const withTimestamps = rawWithTimestamps === true || rawWithTimestamps === 'true';
+
+    const rawText = String((isPost ? req.body?.text : req.query.text) || '');
+    const cleanText = clampServerTtsText(rawText, withTimestamps);
+    const rawVoiceId = String(
+      (isPost
+        ? req.body?.voice_id || req.body?.voice || req.body?.reference_id
+        : req.query.voice_id || req.query.voice || req.query.reference_id) || ''
+    );
+    const rawModelId = String(
+      (isPost ? req.body?.model_id || req.body?.model : req.query.model_id || req.query.model) || ''
+    );
+    const rawStyle = isPost
+      ? req.body?.style ?? req.body?.tts_style
+      : req.query.style ?? req.query.tts_style;
+    const style = typeof rawStyle === 'string' ? rawStyle : undefined;
 
     if (!cleanText) {
-      return res.status(400).json({ error: 'Text is required' });
+      return res.status(400).json({ error: '합성할 대본 텍스트가 필요합니다.' });
     }
 
-    // 1. ElevenLabs API (Requires user-supplied xi-api-key header; no shared server key)
-    const elevenApiKey = (req.headers['xi-api-key'] as string) || '';
-    if (elevenApiKey) {
-      try {
-        const endpoint = withTimestamps ? '/with-timestamps' : '';
-        const elevenUrl = `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}${endpoint}?output_format=mp3_44100_128`;
-        const elevenRes = await fetch(elevenUrl, {
-          method: 'POST',
-          headers: {
-            'xi-api-key': elevenApiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            text: cleanText,
-            model_id: modelId,
-            voice_settings: {
-              stability: isNaN(stability) ? 0.5 : stability,
-              similarity_boost: isNaN(similarityBoost) ? 0.75 : similarityBoost,
-              style: isNaN(style) ? 0.15 : style,
-              use_speaker_boost: useSpeakerBoost,
-            },
-          }),
-        });
-
-        if (elevenRes.ok) {
-          const arrayBuffer = await elevenRes.arrayBuffer();
-          const buffer = Buffer.from(arrayBuffer);
-          res.set({
-            'Content-Type': 'audio/mpeg',
-            'Content-Length': buffer.length.toString(),
-            'Cache-Control': 'public, max-age=86400',
-            'X-TTS-Engine': `ElevenLabs-${modelId}`,
-          });
-          return res.end(buffer);
-        } else {
-          const errBody = await elevenRes.text();
-          console.warn('ElevenLabs API failed, using fallback:', elevenRes.status, errBody);
-        }
-      } catch (elevenErr: any) {
-        console.warn('ElevenLabs API error, using fallback:', elevenErr.message);
-      }
-    }
-
-    // 2. High-performance fallback
-    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ko&client=tw-ob&q=${encodeURIComponent(cleanText.slice(0, 180))}`;
-    const response = await fetch(ttsUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': 'https://translate.google.com/'
-      }
+    const result = await synthesizeGoogleServerTts({
+      text: cleanText,
+      voiceId: rawVoiceId || undefined,
+      modelId: rawModelId || undefined,
+      style,
+      apiKey: headerKey || undefined,
     });
 
-    if (!response.ok) {
-      throw new Error(`Upstream TTS returned status ${response.status}`);
+    if (withTimestamps) {
+      res.set({
+        'Cache-Control': 'public, max-age=86400',
+        'X-TTS-Engine': `Google-${result.modelId}`,
+        'X-TTS-Voice': result.voiceName,
+      });
+      return res.json({
+        audio_base64: result.audioBuffer.toString('base64'),
+        mime_type: result.mimeType,
+        alignment: null,
+        duration_sec: result.durationSec,
+        model_id: result.modelId,
+        voice: result.voiceName,
+      });
     }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
 
     res.set({
-      'Content-Type': 'audio/mpeg',
-      'Content-Length': buffer.length.toString(),
+      'Content-Type': result.mimeType,
+      'Content-Length': result.audioBuffer.byteLength.toString(),
       'Cache-Control': 'public, max-age=86400',
-      'X-TTS-Engine': 'System-Fallback',
+      'X-TTS-Engine': `Google-${result.modelId}`,
+      'X-TTS-Voice': result.voiceName,
     });
-
-    return res.end(buffer);
+    return res.end(result.audioBuffer);
   } catch (err: any) {
-    console.error('Error in /api/tts:', err.message);
-    return res.status(500).json({ error: err.message || 'TTS generation failed' });
+    if (err instanceof GoogleTtsError) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error('Error in /api/tts:', err?.message || err);
+    return res.status(500).json({ error: err?.message || 'TTS generation failed' });
   }
 });
 
@@ -1406,54 +1375,6 @@ function persistServerDraft(draft: any) {
     fs.writeFileSync(TMP_SERVER_DRAFT, JSON.stringify(draft), 'utf8');
   } catch (e) {}
 }
-
-app.post('/api/tts', async (req, res) => {
-  try {
-    const body = req.body || {};
-    const cleanText = String(body.text || '').trim().slice(0, 1000);
-    const voiceId = String(body.voice_id || body.reference_id || 'JBFqnCBsd6RMkjVDRZzb').trim();
-    const modelId = String(body.model_id || 'eleven_v4').trim();
-    const elevenApiKey = String(req.headers['xi-api-key'] || process.env.ELEVENLABS_API_KEY || '').trim();
-
-    if (!cleanText) {
-      return res.status(400).json({ error: 'Text is required' });
-    }
-    if (!elevenApiKey) {
-      return res.status(401).json({ error: 'ElevenLabs API key not configured' });
-    }
-
-    const elevenUrl = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`;
-    const elevenRes = await fetch(elevenUrl, {
-      method: 'POST',
-      headers: {
-        'xi-api-key': elevenApiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        text: cleanText,
-        model_id: modelId,
-        voice_settings: {
-          stability: typeof body.stability === 'number' ? body.stability : 0.5,
-          similarity_boost: typeof body.similarity_boost === 'number' ? body.similarity_boost : 0.75,
-          style: typeof body.style === 'number' ? body.style : 0.15,
-          use_speaker_boost: body.use_speaker_boost !== false,
-        },
-      }),
-    });
-
-    if (!elevenRes.ok) {
-      const errText = await elevenRes.text().catch(() => '');
-      return res.status(elevenRes.status).json({ error: errText || 'ElevenLabs TTS error' });
-    }
-
-    const buf = Buffer.from(await elevenRes.arrayBuffer());
-    res.setHeader('Content-Type', 'audio/mpeg');
-    res.setHeader('X-TTS-Engine', `ElevenLabs-${modelId}`);
-    return res.status(200).send(buf);
-  } catch (err: any) {
-    return res.status(500).json({ error: err?.message || 'TTS proxy failed' });
-  }
-});
 
 app.post('/api/youtube/proxy', async (req, res) => {
   try {

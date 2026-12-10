@@ -41,6 +41,8 @@ import {
 import { ErrorBoundary } from './ErrorBoundary';
 import { getSceneFallbackImage } from '../utils/sceneImages';
 import { saveDraftToServer } from '../lib/supabase';
+import { loadSinsooSettings } from '../services/sinsooApi';
+import { resolveVoiceOption } from '../data/voices';
 
 // Code-split heavy editor sub-modals (Multi-photo collage & CapCut-style video trimmer)
 const ScenePhotoCollageModal = lazy(() => import('./ScenePhotoCollageModal').then(m => ({ default: m.ScenePhotoCollageModal })));
@@ -691,18 +693,23 @@ export const ScriptStudio: React.FC<ScriptStudioProps> = ({
         charCount: (editableScript || '').length || 100,
         estimatedSeconds: estimatedSeconds || 45,
         createdAt: new Date().toISOString(),
-        selectedVoiceId: 'JBFqnCBsd6RMkjVDRZzb',
+        selectedVoiceId: resolveVoiceOption(loadSinsooSettings().voice).id,
         voiceSpeedMultiplier: 1.1,
+        ttsModel: loadSinsooSettings().ttsModel,
+        ttsStyle: loadSinsooSettings().ttsStyle,
       };
     }
 
+    const activeSettings = loadSinsooSettings();
     return {
       ...currentProject,
       fullScript: editableScript,
       scenes: editableScenes,
       selectedHookIndex,
-      selectedVoiceId: currentProject.selectedVoiceId || 'JBFqnCBsd6RMkjVDRZzb',
+      selectedVoiceId: resolveVoiceOption(currentProject.selectedVoiceId || activeSettings.voice).id,
       voiceSpeedMultiplier: currentProject.voiceSpeedMultiplier || 1.1,
+      ttsModel: currentProject.ttsModel || activeSettings.ttsModel,
+      ttsStyle: currentProject.ttsStyle || activeSettings.ttsStyle,
       videoTone,
       scriptFormat,
       speechTone,
