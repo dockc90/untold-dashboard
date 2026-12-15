@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import util from 'node:util';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -159,6 +161,57 @@ function main() {
     ]),
     'vercel env pull .env.local --yes',
   );
+
+  try {
+    const linkFile = path.join(rootDir, '.vercel', 'project.json');
+    const envPath = path.join(rootDir, '.env.local');
+    if (fs.existsSync(linkFile) && fs.existsSync(envPath)) {
+      const info = JSON.parse(fs.readFileSync(linkFile, 'utf8'));
+      if (info?.projectId) {
+        const cleaned = fs
+          .readFileSync(envPath, 'utf8')
+          .replace(/^\uFEFF/, '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n');
+        const parsed = typeof util.parseEnv === 'function' ? util.parseEnv(cleaned) : {};
+        const keyHashes = {};
+        for (const [rk, rv] of Object.entries(parsed)) {
+          const k = rk.trim();
+          const v = String(rv ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '');
+          if (
+            !k ||
+            !v ||
+            !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ||
+            k === 'VERCEL' ||
+            k.startsWith('VERCEL_') ||
+            k.startsWith('NOW_') ||
+            k === 'NX_DAEMON' ||
+            k.startsWith('TURBO_')
+          ) {
+            continue;
+          }
+          keyHashes[k] = createHash('sha256').update(`${k}\0${v}`, 'utf8').digest('hex');
+        }
+        fs.writeFileSync(
+          path.join(rootDir, '.vercel', '.env-sync-cache.json'),
+          `${JSON.stringify(
+            {
+              version: 1,
+              projectBinding: `${info.orgId || ''}:${info.projectId}`,
+              envFile: '.env.local',
+              updatedAt: new Date().toISOString(),
+              keyHashes,
+            },
+            null,
+            2,
+          )}\n`,
+          { encoding: 'utf8', mode: 0o600 },
+        );
+      }
+    }
+  } catch {
+    // non-fatal
+  }
 
   if (!pulled) {
     console.log('\n⚠️  환경변수(.env.local)는 동기화되었지만, 로컬 변경사항 때문에 git pull은 건너뛰었습니다.');

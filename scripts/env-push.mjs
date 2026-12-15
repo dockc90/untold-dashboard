@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -99,6 +101,87 @@ function isReservedVercelKey(key) {
 
 function isPublicClientKey(key) {
   return key.startsWith('NEXT_PUBLIC_') || key.startsWith('VITE_');
+}
+
+const CACHE_REL_PATH = path.join('.vercel', '.env-sync-cache.json');
+
+function normalizeVal(v) {
+  return String(v ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '');
+}
+
+function computeEnvKeyHash(key, value) {
+  return createHash('sha256').update(`${key}\0${normalizeVal(value)}`, 'utf8').digest('hex');
+}
+
+function readProjectBinding() {
+  const p = path.join(rootDir, '.vercel', 'project.json');
+  if (!fs.existsSync(p)) return null;
+  try {
+    const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return j?.projectId ? `${j.orgId || ''}:${j.projectId}` : null;
+  } catch {
+    return null;
+  }
+}
+
+function readEnvHashCache() {
+  const binding = readProjectBinding();
+  if (!binding) return null;
+  const cachePath = path.join(rootDir, CACHE_REL_PATH);
+  if (!fs.existsSync(cachePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    if (
+      parsed?.version === 1 &&
+      parsed?.projectBinding === binding &&
+      parsed?.envFile === '.env.local' &&
+      parsed?.keyHashes &&
+      typeof parsed.keyHashes === 'object'
+    ) {
+      return parsed.keyHashes;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeEnvHashCache(keyHashes) {
+  const binding = readProjectBinding();
+  if (!binding) return;
+  const cachePath = path.join(rootDir, CACHE_REL_PATH);
+  fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+  fs.writeFileSync(
+    cachePath,
+    `${JSON.stringify(
+      {
+        version: 1,
+        projectBinding: binding,
+        envFile: '.env.local',
+        updatedAt: new Date().toISOString(),
+        keyHashes,
+      },
+      null,
+      2,
+    )}\n`,
+    { encoding: 'utf8', mode: 0o600 },
+  );
+}
+
+async function fetchRemoteDevelopmentValues() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'untold-env-diff-'));
+  const tmpFile = path.join(tmpDir, '.env.development.tmp');
+  try {
+    const res = runCommand(
+      'npx',
+      ['--yes', 'vercel', 'env', 'pull', tmpFile, '--environment', 'development', '--yes'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    if (res.error || res.status !== 0 || !fs.existsSync(tmpFile)) return null;
+    return await parseEnvFile(tmpFile);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 function redactSecrets(text, secretValues) {
@@ -216,7 +299,8 @@ function fetchExistingVercelEnvs(secretValues) {
 }
 
 async function main() {
-  console.log('🚀 로컬 .env.local → Vercel Development 환경변수 안전 업로드를 시작합니다...');
+  const force = process.argv.includes('--force');
+  const dryRun = process.argv.includes('--dry-run');
 
   if (!fs.existsSync(ENV_FILE_PATH)) {
     console.error('❌ 프로젝트 루트에 .env.local 파일이 없습니다.');
@@ -230,46 +314,84 @@ async function main() {
     return;
   }
 
+  const candidateEntries = [];
+  const skippedEmpty = [];
+  const skippedSystem = [];
+  const skippedInvalid = [];
+  const localHashes = {};
+
+  for (const [key, rawValue] of entries) {
+    const value = normalizeVal(rawValue);
+    if (!VALID_KEY_RE.test(key)) {
+      skippedInvalid.push(key);
+      continue;
+    }
+    if (isReservedVercelKey(key)) {
+      skippedSystem.push(key);
+      continue;
+    }
+    if (value === '') {
+      skippedEmpty.push(key);
+      continue;
+    }
+    candidateEntries.push([key, value]);
+    localHashes[key] = computeEnvKeyHash(key, value);
+  }
+
+  if (candidateEntries.length === 0) {
+    console.log('ℹ️  업로드할 사용자 환경변수가 없습니다.');
+    return;
+  }
+
+  if (!force) {
+    const cachedHashes = readEnvHashCache();
+    if (
+      cachedHashes &&
+      candidateEntries.every(([k]) => cachedHashes[k] && cachedHashes[k] === localHashes[k])
+    ) {
+      console.log(
+        `✓ [빠른 통과] .env.local 변경된 환경변수 없음 (캐시 ${candidateEntries.length}개 키 일치 — Vercel 업로드 생략)`,
+      );
+      return;
+    }
+  }
+
+  console.log('🚀 로컬 .env.local → Vercel Development 환경변수 안전 업로드를 시작합니다...');
   const secretValues = entries.map(([, v]) => v).filter(Boolean);
 
   ensureVercelAuthAndLink(secretValues);
   console.log('🔍 기존 Vercel 환경변수 구성 확인 중 (비밀 값은 출력하지 않습니다)...');
   const existingByKey = fetchExistingVercelEnvs(secretValues);
+  const remoteDevEnv = await fetchRemoteDevelopmentValues();
 
   const added = [];
   const updated = [];
+  const unchanged = [];
   const skippedShared = [];
-  const skippedEmpty = [];
-  const skippedSystem = [];
-  const skippedInvalid = [];
   const failed = [];
+  const nextCacheHashes = { ...(readEnvHashCache() || {}) };
 
-  for (const [key, value] of entries) {
-    if (!VALID_KEY_RE.test(key)) {
-      skippedInvalid.push(key);
-      console.log(`⏭️  건너뜀 (유효하지 않은 키 이름): ${key}`);
-      continue;
-    }
-
-    if (isReservedVercelKey(key)) {
-      skippedSystem.push(key);
-      console.log(`⏭️  건너뜀 (Vercel 시스템 예약 키): ${key}`);
-      continue;
-    }
-
-    if (value === '') {
-      skippedEmpty.push(key);
-      console.log(`⏭️  건너뜀 (빈 값): ${key}`);
-      continue;
-    }
-
+  for (const [key, value] of candidateEntries) {
     const existingForKey = (existingByKey.get(key) || []).filter((e) => !e.gitBranch);
     const devEntries = existingForKey.filter((e) => e.target.includes('development'));
+
+    if (
+      !force &&
+      devEntries.length > 0 &&
+      remoteDevEnv &&
+      Object.prototype.hasOwnProperty.call(remoteDevEnv, key) &&
+      normalizeVal(remoteDevEnv[key]) === value
+    ) {
+      unchanged.push(key);
+      nextCacheHashes[key] = localHashes[key];
+      continue;
+    }
 
     // Protect any key where the Development entry is shared with Production, Preview, or another target.
     const sharedEntry = devEntries.find((e) => e.target.some((t) => t !== 'development'));
     if (sharedEntry) {
       skippedShared.push({ key, targets: sharedEntry.target });
+      delete nextCacheHashes[key];
       console.log(
         `🛡️  건너뜀 (운영 공유 키 보호: ${sharedEntry.target.join(', ')}): ${key}`,
       );
@@ -283,11 +405,14 @@ async function main() {
       e.target.some((t) => t !== 'development'),
     );
 
-    // NEXT_PUBLIC_* / VITE_* public client keys must use `--type config`.
-    // Server keys in Development also use `--type config` so `vercel env pull` can decrypt them across PCs.
     const isPublic = isPublicClientKey(key);
     const typeArgs = isPublic ? ['--type', 'config'] : ['--type', 'config'];
     const typeLabel = isPublic ? 'config' : 'development';
+
+    if (dryRun) {
+      console.log(`  [DRY-RUN] ${devOnlyEntry ? 'UPDATE' : 'ADD'} ${key}`);
+      continue;
+    }
 
     if (devOnlyEntry) {
       const updateResult = runCommand(
@@ -315,6 +440,7 @@ async function main() {
         console.error(`❌ 업데이트 실패: ${key} (${reason})`);
       } else {
         updated.push(key);
+        nextCacheHashes[key] = localHashes[key];
         console.log(`🔄 업데이트 완료 (development / ${typeLabel}): ${key}`);
       }
     } else {
@@ -343,15 +469,21 @@ async function main() {
         console.error(`❌ 추가 실패: ${key} (${reason})`);
       } else {
         added.push(key);
+        nextCacheHashes[key] = localHashes[key];
         const note = hasSeparateOtherEnv ? ' — 기존 Production/Preview 유지' : '';
         console.log(`✅ 추가 완료 (development / ${typeLabel}${note}): ${key}`);
       }
     }
   }
 
+  if (!dryRun) {
+    writeEnvHashCache(nextCacheHashes);
+  }
+
   console.log('\n📋 Vercel Development 업로드 요약 (비밀 값은 출력하지 않음)');
   console.log(`- 추가됨 (${added.length}): ${added.length ? added.join(', ') : '없음'}`);
   console.log(`- 업데이트됨 (${updated.length}): ${updated.length ? updated.join(', ') : '없음'}`);
+  console.log(`- 변경 없어 건너뜀 (${unchanged.length}): ${unchanged.length}개`);
   console.log(
     `- Production/Preview 공유로 보호 건너뜀 (${skippedShared.length}): ${
       skippedShared.length
